@@ -1,0 +1,58 @@
+# CMake build output
+build/
+build-*/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+install_manifest.txt
+compile_commands.json
+Makefile
+*.ninja
+
+# Native build products
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+/detect_2d
+/test1
+/pointcloud
+
+# Runtime output
+captures/
+output/
+*.log
+*.bag
+*.db3
+*.mp4
+*.avi
+*.pgm
+*.raw
+
+# Editor and IDE files
+.vscode/browse.vc.db*
+.idea/
+*.swp
+*.swo
+*~
+
+# Python cache, if helper scripts are added later
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Core dumps
+core
+core.*
