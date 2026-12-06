@@ -119,8 +119,9 @@ void configureCameraOptions(
     rs2::depth_sensor sensor =
         profile.get_device().first<rs2::depth_sensor>();
 
-    const bool manual_exposure_requested = options.exposure > 0;
-    if (manual_exposure_requested) {
+    const bool manual_camera_option_requested =
+        options.exposure > 0 || options.gain > 0;
+    if (manual_camera_option_requested) {
         sensor.set_option(RS2_OPTION_ENABLE_AUTO_EXPOSURE, 0.0F);
     }
 
@@ -132,6 +133,16 @@ void configureCameraOptions(
         sensor.set_option(
             RS2_OPTION_EXPOSURE,
             static_cast<float>(options.exposure));
+    }
+
+    if (options.gain > 0) {
+        if (!sensor.supports(RS2_OPTION_GAIN)) {
+            throw std::runtime_error(
+                "This device does not support manual IR gain");
+        }
+        sensor.set_option(
+            RS2_OPTION_GAIN,
+            static_cast<float>(options.gain));
     }
 
     if (options.auto_exposure >= 0) {

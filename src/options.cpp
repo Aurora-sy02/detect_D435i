@@ -93,6 +93,9 @@ void validateCameraOptions(const AppOptions& options)
     if (options.exposure < -1) {
         throw std::invalid_argument("--exposure must be positive");
     }
+    if (options.gain < -1) {
+        throw std::invalid_argument("--gain must be positive");
+    }
     if (options.auto_exposure < -1 || options.auto_exposure > 1) {
         throw std::invalid_argument("--auto-exposure expects 'on' or 'off'");
     }
@@ -109,6 +112,7 @@ void printUsage(const char* program)
         << "  --emitter on|off          开启或关闭 D435i 红外投影器（默认：关闭）\n"
         << "  --polarity dark|bright    检测暗斑或亮斑（默认：亮斑）\n"
         << "  --exposure VALUE          设置红外手动曝光，并关闭自动曝光\n"
+        << "  --gain VALUE              设置红外增益，并关闭自动曝光\n"
         << "  --auto-exposure on|off    开启或关闭红外自动曝光\n"
         << "  --local-threshold VALUE   顶帽/黑帽局部对比度阈值(默认:8)\n"
         << "  --min-peak VALUE          亮斑模式最小灰度值(默认:80)\n"
@@ -174,6 +178,9 @@ AppOptions parseArgs(int argc, char** argv)
             }
         } else if (argument == "--exposure") {
             options.exposure =
+                parseInt(argument, requireValue(argument));
+        } else if (argument == "--gain") {
+            options.gain =
                 parseInt(argument, requireValue(argument));
         } else if (argument == "--auto-exposure") {
             const std::string value = requireValue(argument);

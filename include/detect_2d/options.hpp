@@ -13,6 +13,7 @@ struct AppOptions {
     bool run_self_test = false;
     std::string dump_ir_path;
     int exposure = -1;
+    int gain = -1;
     int auto_exposure = -1;
 };
 

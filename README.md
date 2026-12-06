@@ -236,6 +236,7 @@ d1 / dmax, d2 / dmax, ..., d6 / dmax
 | `--emitter on\|off` | `off` | 开启或关闭 D435i 红外投影器 |
 | `--polarity dark\|bright` | `bright` | 检测暗斑或亮斑 |
 | `--exposure VALUE` | 不修改 | 设置手动 IR 曝光并关闭自动曝光 |
+| `--gain VALUE` | 不修改 | 设置 IR 增益并关闭自动曝光 |
 | `--auto-exposure on\|off` | 不修改 | 开启或关闭自动 IR 曝光 |
 | `--local-threshold` | `8` | 顶帽/黑帽局部对比度阈值 |
 | `--min-peak` | `80` | 亮斑模式最小灰度值 |
