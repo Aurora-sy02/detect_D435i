@@ -106,7 +106,7 @@ void printUsage(const char* program)
         << "用法：" << program << " [选项]\n\n"
         << "从 D435i 的 Infrared 1 图像中检测一个红外反光标记点簇。\n\n"
         << "选项：\n"
-        << "  --emitter on|off          开启或关闭 D435i 红外投影器（默认：开启）\n"
+        << "  --emitter on|off          开启或关闭 D435i 红外投影器（默认：关闭）\n"
         << "  --polarity dark|bright    检测暗斑或亮斑（默认：亮斑）\n"
         << "  --exposure VALUE          设置红外手动曝光，并关闭自动曝光\n"
         << "  --auto-exposure on|off    开启或关闭红外自动曝光\n"

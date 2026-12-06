@@ -8,7 +8,7 @@ namespace detect_2d {
 
 struct AppOptions {
     DetectionConfig detection;
-    bool emitter_enabled = true;
+    bool emitter_enabled = false;
     bool show_help = false;
     bool run_self_test = false;
     std::string dump_ir_path;
