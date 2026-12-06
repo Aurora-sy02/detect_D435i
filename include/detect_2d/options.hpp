@@ -12,6 +12,8 @@ struct AppOptions {
     bool show_help = false;
     bool run_self_test = false;
     std::string dump_ir_path;
+    int exposure = -1;
+    int auto_exposure = -1;
 };
 
 void printUsage(const char* program);

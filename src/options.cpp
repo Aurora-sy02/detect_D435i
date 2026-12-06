@@ -58,9 +58,9 @@ void validateConfig(const DetectionConfig& config)
         throw std::invalid_argument("--cluster-radius must be positive");
     }
     if (config.min_blobs < 4 || config.max_blobs < config.min_blobs ||
-        config.max_blobs > 6) {
+        config.max_blobs > 12) {
         throw std::invalid_argument(
-            "--min-blobs/--max-blobs must satisfy 4 <= min <= max <= 6");
+            "--min-blobs/--max-blobs must satisfy 4 <= min <= max <= 12");
     }
     if (config.pattern_tolerance < 0.0 || config.pattern_tolerance > 0.5) {
         throw std::invalid_argument("--pattern-tolerance must be in [0, 0.5]");
@@ -88,6 +88,16 @@ void validateConfig(const DetectionConfig& config)
     }
 }
 
+void validateCameraOptions(const AppOptions& options)
+{
+    if (options.exposure < -1) {
+        throw std::invalid_argument("--exposure must be positive");
+    }
+    if (options.auto_exposure < -1 || options.auto_exposure > 1) {
+        throw std::invalid_argument("--auto-exposure expects 'on' or 'off'");
+    }
+}
+
 } // namespace
 
 void printUsage(const char* program)
@@ -98,6 +108,8 @@ void printUsage(const char* program)
         << "Options:\n"
         << "  --emitter on|off          Enable/disable D435i IR projector (default: on)\n"
         << "  --polarity dark|bright    Detect dark spots or bright spots (default: bright)\n"
+        << "  --exposure VALUE          Set manual IR exposure; disables auto exposure\n"
+        << "  --auto-exposure on|off    Enable or disable automatic IR exposure\n"
         << "  --local-threshold VALUE   Minimum local black/top-hat contrast (default: 8)\n"
         << "  --min-peak VALUE          Bright-mode minimum intensity (default: 80)\n"
         << "  --max-dark-peak VALUE     Dark-mode maximum intensity (default: 215)\n"
@@ -105,17 +117,17 @@ void printUsage(const char* program)
         << "  --max-area VALUE          Maximum connected-component area (default: 80)\n"
         << "  --cluster-radius VALUE    Maximum marker distance in pixels (default: 50)\n"
         << "  --min-blobs VALUE         Minimum points before 4-point matching, 4-6 (default: 4)\n"
-        << "  --max-blobs VALUE         Maximum points in a cluster (default: 6)\n"
+        << "  --max-blobs VALUE         Maximum points in a cluster (default: 10)\n"
         << "  --pattern-tolerance VALUE Maximum normalized shape error (default: 0.15)\n"
-        << "  --min-confidence VALUE    Minimum confidence, 0-1 (default: 0.45)\n"
+        << "  --min-confidence VALUE    Minimum confidence, 0-1 (default: 0.70)\n"
         << "  --confirm-frames VALUE    Consecutive frames needed to confirm (default: 3)\n"
-        << "  --lost-frames VALUE       Missed frames before target is lost (default: 5)\n"
+        << "  --lost-frames VALUE       Missed frames before target is lost (default: 20)\n"
         << "  --print-interval-ms VALUE Console output period (default: 200)\n"
         << "  --self-test               Run detector tests without a camera\n"
         << "  --dump-ir PATH            Save the first IR1 frame and exit\n"
         << "  --help                    Show this help\n\n"
         << "Sticker layout: 3 mm at (0,0) mm, and 2 mm points near\n"
-        << "(30,0), (12,14), and (0,25) mm. Scale and rotation are allowed.\n\n"
+        << "(20,0), (12,14), and (0,20) mm. Scale and rotation are allowed.\n\n"
         << "Press q or Esc in the image window to exit.\n";
 }
 
@@ -159,6 +171,19 @@ AppOptions parseArgs(int argc, char** argv)
                 options.detection.polarity = MarkerPolarity::Bright;
             } else {
                 throw std::invalid_argument("--polarity expects 'dark' or 'bright'");
+            }
+        } else if (argument == "--exposure") {
+            options.exposure =
+                parseInt(argument, requireValue(argument));
+        } else if (argument == "--auto-exposure") {
+            const std::string value = requireValue(argument);
+            if (value == "on") {
+                options.auto_exposure = 1;
+            } else if (value == "off") {
+                options.auto_exposure = 0;
+            } else {
+                throw std::invalid_argument(
+                    "--auto-exposure expects 'on' or 'off'");
             }
         } else if (argument == "--local-threshold") {
             options.detection.local_threshold =
@@ -205,6 +230,7 @@ AppOptions parseArgs(int argc, char** argv)
     }
 
     validateConfig(options.detection);
+    validateCameraOptions(options);
     return options;
 }
 

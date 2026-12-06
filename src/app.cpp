@@ -112,6 +112,45 @@ void configureEmitter(const rs2::pipeline_profile& profile, bool enabled)
         << "emitter state was not changed.\n";
 }
 
+void configureCameraOptions(
+    const rs2::pipeline_profile& profile,
+    const AppOptions& options)
+{
+    rs2::depth_sensor sensor =
+        profile.get_device().first<rs2::depth_sensor>();
+
+    const bool manual_exposure_requested = options.exposure > 0;
+    if (manual_exposure_requested) {
+        sensor.set_option(RS2_OPTION_ENABLE_AUTO_EXPOSURE, 0.0F);
+    }
+
+    if (options.exposure > 0) {
+        if (!sensor.supports(RS2_OPTION_EXPOSURE)) {
+            throw std::runtime_error(
+                "This device does not support manual IR exposure");
+        }
+        sensor.set_option(
+            RS2_OPTION_EXPOSURE,
+            static_cast<float>(options.exposure));
+    }
+
+    if (options.auto_exposure >= 0) {
+        sensor.set_option(
+            RS2_OPTION_ENABLE_AUTO_EXPOSURE,
+            options.auto_exposure > 0 ? 1.0F : 0.0F);
+    }
+
+    std::cout
+        << "IR camera: exposure="
+        << sensor.get_option(RS2_OPTION_EXPOSURE)
+        << " gain=" << sensor.get_option(RS2_OPTION_GAIN)
+        << " auto_exposure="
+        << (sensor.get_option(RS2_OPTION_ENABLE_AUTO_EXPOSURE) >= 0.5F
+                ? "on"
+                : "off")
+        << '\n';
+}
+
 void drawResult(
     cv::Mat& display,
     const DetectionResult& observation,
@@ -223,9 +262,9 @@ int runSelfTest()
     cv::Mat four_markers = base.clone();
     const std::vector<cv::Point> marker_points{
         cv::Point(300, 200),
-        cv::Point(330, 200),
+        cv::Point(320, 200),
         cv::Point(312, 214),
-        cv::Point(300, 225)};
+        cv::Point(300, 220)};
     for (std::size_t index = 0; index < marker_points.size(); ++index) {
         cv::circle(
             four_markers,
@@ -243,7 +282,7 @@ int runSelfTest()
         return 1;
     }
 
-    const cv::Point2f expected_center(310.5F, 209.75F);
+    const cv::Point2f expected_center(308.0F, 208.5F);
     if (squaredDistance(observation.center, expected_center) > 5.0 * 5.0) {
         std::cerr << "Self-test failed: cluster center is inaccurate\n";
         return 1;
@@ -272,7 +311,7 @@ int runSelfTest()
     dark_config.polarity = MarkerPolarity::Dark;
     dark_config.cluster_radius = 50.0;
     dark_config.pattern_tolerance = 0.15;
-    dark_config.min_confidence = 0.45;
+    dark_config.min_confidence = 0.70;
 
     cv::Mat bright_surface(480, 640, CV_8UC1, cv::Scalar(255));
     for (std::size_t index = 0; index < marker_points.size(); ++index) {
@@ -345,6 +384,7 @@ int runCamera(const AppOptions& options)
     rs2::pipeline pipeline;
     const rs2::pipeline_profile active_profile = pipeline.start(config);
     configureEmitter(active_profile, options.emitter_enabled);
+    configureCameraOptions(active_profile, options);
 
     std::cout
         << "D435i IR1 stream: "

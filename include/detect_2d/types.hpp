@@ -20,11 +20,11 @@ struct DetectionConfig {
     int max_area = 80;
     double cluster_radius = 50.0;
     int min_blobs = 4;
-    int max_blobs = 6;
+    int max_blobs = 10;
     double pattern_tolerance = 0.15;
-    double min_confidence = 0.45;
+    double min_confidence = 0.70;
     int confirm_frames = 3;
-    int lost_frames = 5;
+    int lost_frames = 20;
     int print_interval_ms = 200;
     int top_hat_kernel = 15;
     double tracking_jump_limit = 80.0;

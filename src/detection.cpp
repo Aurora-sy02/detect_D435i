@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -30,9 +31,9 @@ double squaredDistance(const cv::Point2f& lhs, const cv::Point2f& rhs)
 
 const std::array<cv::Point2f, 4> kMarkerLayout{{
     {0.0F, 0.0F},
-    {30.0F, 0.0F},
+    {20.0F, 0.0F},
     {12.0F, 14.0F},
-    {0.0F, 25.0F}}};
+    {0.0F, 20.0F}}};
 
 std::array<double, 6> shapeSignature(const std::array<cv::Point2f, 4>& points)
 {
@@ -229,38 +230,25 @@ std::vector<DetectionResult> detectReflectiveClusters(
         return results;
     }
 
-    std::vector<bool> visited(candidates.size(), false);
     std::vector<std::vector<std::size_t>> clusters;
+    std::set<std::vector<std::size_t>> unique_clusters;
 
     for (std::size_t seed = 0; seed < candidates.size(); ++seed) {
-        if (visited[seed]) {
-            continue;
-        }
-
-        std::vector<std::size_t> cluster;
-        std::vector<std::size_t> pending{seed};
-        visited[seed] = true;
-
-        while (!pending.empty()) {
-            const std::size_t current = pending.back();
-            pending.pop_back();
-            cluster.push_back(current);
-
-            for (std::size_t other = 0; other < candidates.size(); ++other) {
-                if (visited[other]) {
-                    continue;
-                }
-
-                if (squaredDistance(candidates[current].center, candidates[other].center) <=
+        std::vector<std::size_t> cluster{seed};
+        for (std::size_t other = 0; other < candidates.size(); ++other) {
+            if (other != seed &&
+                squaredDistance(candidates[seed].center, candidates[other].center) <=
                     config.cluster_radius * config.cluster_radius) {
-                    visited[other] = true;
-                    pending.push_back(other);
-                }
+                cluster.push_back(other);
             }
         }
 
         if (cluster.size() >= static_cast<std::size_t>(config.min_blobs) &&
             cluster.size() <= static_cast<std::size_t>(config.max_blobs)) {
+            std::sort(cluster.begin(), cluster.end());
+            if (!unique_clusters.insert(cluster).second) {
+                continue;
+            }
             clusters.push_back(std::move(cluster));
         }
     }
