@@ -22,7 +22,7 @@ struct DetectionConfig {
     int min_blobs = 4;
     int max_blobs = 10;
     double pattern_tolerance = 0.15;
-    double min_confidence = 0.70;
+    double min_confidence = 0.75;
     int confirm_frames = 3;
     int lost_frames = 20;
     int print_interval_ms = 200;
@@ -39,6 +39,10 @@ struct DetectionResult {
     std::vector<cv::Point2f> blobs;
     int blob_count = 0;
     double confidence = 0.0;
+    bool xyz_valid = false;
+    double x_m = 0.0;
+    double y_m = 0.0;
+    double z_m = 0.0;
 };
 
 } // namespace detect_2d

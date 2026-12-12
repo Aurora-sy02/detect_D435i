@@ -31,7 +31,7 @@ double squaredDistance(const cv::Point2f& lhs, const cv::Point2f& rhs)
 
 const std::array<cv::Point2f, 4> kMarkerLayout{{
     {0.0F, 0.0F},
-    {20.0F, 0.0F},
+    {25.0F, 0.0F},
     {12.0F, 14.0F},
     {0.0F, 20.0F}}};
 

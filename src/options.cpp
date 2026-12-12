@@ -123,7 +123,7 @@ void printUsage(const char* program)
         << "  --min-blobs VALUE         四点匹配前点簇最少点数，范围 4~6)默认:4)\n"
         << "  --max-blobs VALUE         点簇最多点数(默认:10)\n"
         << "  --pattern-tolerance VALUE 四点形状归一化误差上限(默认:0.15)\n"
-        << "  --min-confidence VALUE    最低匹配置信度，范围 0~1(默认:0.70)\n"
+        << "  --min-confidence VALUE    最低匹配置信度，范围 0~1(默认:0.75)\n"
         << "  --confirm-frames VALUE    确认目标所需连续帧数(默认:3)\n"
         << "  --lost-frames VALUE       取消目标的连续丢失帧数(默认:20)\n"
         << "  --print-interval-ms VALUE 控制台输出周期,单位毫秒(默认:200)\n"
@@ -131,7 +131,7 @@ void printUsage(const char* program)
         << "  --dump-ir PATH            保存首帧 Infrared 1 图像后退出\n"
         << "  --help                    显示此帮助信息\n\n"
         << "贴纸布局:3 mm 主点位于 (0,0) mm,2 mm 点位于\n"
-        << "(20,0)、(12,14) 和 (0,20) mm。允许等比缩放和旋转。\n\n"
+        << "(25,0)、(12,14) 和 (0,20) mm。允许等比缩放和旋转。\n\n"
         << "在图像窗口中按 q 或 Esc 退出。\n";
 }
 

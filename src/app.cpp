@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -79,6 +80,138 @@ IrProfileChoice selectInfraredProfile(const rs2::device& device)
 
     throw std::runtime_error(
         "No Infrared 1 Y8 stream profile is available on the connected device");
+}
+
+IrProfileChoice selectDepthProfile(
+    const rs2::device& device,
+    int width,
+    int height,
+    int preferred_fps)
+{
+    std::vector<IrProfileChoice> available;
+    for (const rs2::sensor& sensor : device.query_sensors()) {
+        for (const rs2::stream_profile& stream : sensor.get_stream_profiles()) {
+            if (stream.stream_type() != RS2_STREAM_DEPTH ||
+                stream.format() != RS2_FORMAT_Z16) {
+                continue;
+            }
+
+            const rs2::video_stream_profile video =
+                stream.as<rs2::video_stream_profile>();
+            if (video.width() == width && video.height() == height) {
+                available.push_back(
+                    IrProfileChoice{video.width(), video.height(), video.fps()});
+            }
+        }
+    }
+
+    for (const int fps : {preferred_fps, 30, 60, 15, 90}) {
+        const auto match = std::find_if(
+            available.begin(),
+            available.end(),
+            [&](const IrProfileChoice& choice) {
+                return choice.fps == fps;
+            });
+        if (match != available.end()) {
+            return *match;
+        }
+    }
+
+    throw std::runtime_error(
+        "No matching depth stream profile is available for the IR1 resolution");
+}
+
+double medianDepthMeters(
+    const rs2::depth_frame& depth,
+    const DetectionResult& tracked)
+{
+    std::vector<float> samples;
+    samples.reserve(128);
+
+    const auto sampleAround = [&](float pixel_x, float pixel_y, int radius) {
+        const int center_x = static_cast<int>(std::lround(pixel_x));
+        const int center_y = static_cast<int>(std::lround(pixel_y));
+
+        for (int y = center_y - radius; y <= center_y + radius; ++y) {
+            if (y < 0 || y >= depth.get_height()) {
+                continue;
+            }
+            for (int x = center_x - radius; x <= center_x + radius; ++x) {
+                if (x < 0 || x >= depth.get_width()) {
+                    continue;
+                }
+
+                const float distance = depth.get_distance(x, y);
+                if (distance > 0.05F && distance < 10.0F) {
+                    samples.push_back(distance);
+                }
+            }
+        }
+    };
+
+    sampleAround(tracked.center.x, tracked.center.y, 3);
+    for (const cv::Point2f& point : tracked.blobs) {
+        sampleAround(point.x, point.y, 1);
+    }
+
+    if (tracked.bbox.width > 0 && tracked.bbox.height > 0) {
+        for (int y = tracked.bbox.y + 2;
+             y < tracked.bbox.y + tracked.bbox.height;
+             y += 3) {
+            if (y < 0 || y >= depth.get_height()) {
+                continue;
+            }
+            for (int x = tracked.bbox.x + 2;
+                 x < tracked.bbox.x + tracked.bbox.width;
+                 x += 3) {
+                if (x < 0 || x >= depth.get_width()) {
+                    continue;
+                }
+                const float distance = depth.get_distance(x, y);
+                if (distance > 0.05F && distance < 10.0F) {
+                    samples.push_back(distance);
+                }
+            }
+        }
+    }
+
+    if (samples.size() < 5) {
+        return 0.0;
+    }
+
+    const auto middle = samples.begin() +
+        static_cast<std::ptrdiff_t>(samples.size() / 2);
+    std::nth_element(samples.begin(), middle, samples.end());
+    return *middle;
+}
+
+void updateCameraXyz(
+    DetectionResult& tracked,
+    const rs2::depth_frame& depth,
+    const rs2_intrinsics& intrinsics)
+{
+    tracked.xyz_valid = false;
+    tracked.x_m = 0.0;
+    tracked.y_m = 0.0;
+    tracked.z_m = 0.0;
+
+    if (!tracked.found || !depth) {
+        return;
+    }
+
+    const double z = medianDepthMeters(depth, tracked);
+    if (z <= 0.0) {
+        return;
+    }
+
+    const float pixel[2] = {tracked.center.x, tracked.center.y};
+    float point[3]{};
+    rs2_deproject_pixel_to_point(point, &intrinsics, pixel, static_cast<float>(z));
+
+    tracked.xyz_valid = true;
+    tracked.x_m = point[0];
+    tracked.y_m = point[1];
+    tracked.z_m = point[2];
 }
 
 void configureEmitter(const rs2::pipeline_profile& profile, bool enabled)
@@ -195,10 +328,7 @@ void drawResult(
             2,
             cv::LINE_AA);
 
-        const std::string label =
-            "marker cluster | center (" +
-            std::to_string(cvRound(tracked.center.x)) + ", " +
-            std::to_string(cvRound(tracked.center.y)) + ")";
+        const std::string label = "marker cluster";
         cv::putText(
             display,
             label,
@@ -206,6 +336,25 @@ void drawResult(
             cv::FONT_HERSHEY_SIMPLEX,
             0.5,
             color,
+            1,
+            cv::LINE_AA);
+
+        const std::string xyz_label = tracked.xyz_valid
+            ? cv::format(
+                  "XYZ: (%.3f, %.3f, %.3f) m",
+                  tracked.x_m,
+                  tracked.y_m,
+                  tracked.z_m)
+            : "XYZ: depth unavailable";
+        cv::putText(
+            display,
+            xyz_label,
+            cv::Point(
+                tracked.bbox.x,
+                std::max(42, tracked.bbox.y + 18)),
+            cv::FONT_HERSHEY_SIMPLEX,
+            0.5,
+            tracked.xyz_valid ? color : cv::Scalar(0, 165, 255),
             1,
             cv::LINE_AA);
     } else if (observation.detected_this_frame) {
@@ -273,7 +422,7 @@ int runSelfTest()
     cv::Mat four_markers = base.clone();
     const std::vector<cv::Point> marker_points{
         cv::Point(300, 200),
-        cv::Point(320, 200),
+        cv::Point(325, 200),
         cv::Point(312, 214),
         cv::Point(300, 220)};
     for (std::size_t index = 0; index < marker_points.size(); ++index) {
@@ -293,7 +442,7 @@ int runSelfTest()
         return 1;
     }
 
-    const cv::Point2f expected_center(308.0F, 208.5F);
+    const cv::Point2f expected_center(309.25F, 208.5F);
     if (squaredDistance(observation.center, expected_center) > 5.0 * 5.0) {
         std::cerr << "Self-test failed: cluster center is inaccurate\n";
         return 1;
@@ -322,7 +471,7 @@ int runSelfTest()
     dark_config.polarity = MarkerPolarity::Dark;
     dark_config.cluster_radius = 50.0;
     dark_config.pattern_tolerance = 0.15;
-    dark_config.min_confidence = 0.70;
+    dark_config.min_confidence = 0.75;
 
     cv::Mat bright_surface(480, 640, CV_8UC1, cv::Scalar(255));
     for (std::size_t index = 0; index < marker_points.size(); ++index) {
@@ -367,7 +516,31 @@ int runSelfTest()
         return 1;
     }
 
-    std::cout << "Self-test passed: detection, confirmation, loss and filtering\n";
+    const rs2_intrinsics test_intrinsics{
+        640,
+        480,
+        320.0F,
+        240.0F,
+        500.0F,
+        500.0F,
+        RS2_DISTORTION_NONE,
+        {0.0F, 0.0F, 0.0F, 0.0F, 0.0F}};
+    const float test_pixel[2]{320.0F, 240.0F};
+    float test_point[3]{};
+    rs2_deproject_pixel_to_point(
+        test_point,
+        &test_intrinsics,
+        test_pixel,
+        0.8F);
+    if (std::abs(test_point[0]) > 1e-5F ||
+        std::abs(test_point[1]) > 1e-5F ||
+        std::abs(test_point[2] - 0.8F) > 1e-5F) {
+        std::cerr << "Self-test failed: XYZ deprojection is inaccurate\n";
+        return 1;
+    }
+
+    std::cout
+        << "Self-test passed: detection, confirmation, loss, filtering and XYZ\n";
     return 0;
 }
 
@@ -382,6 +555,11 @@ int runCamera(const AppOptions& options)
 
     const rs2::device device = devices.front();
     const IrProfileChoice profile_choice = selectInfraredProfile(device);
+    const IrProfileChoice depth_profile_choice = selectDepthProfile(
+        device,
+        profile_choice.width,
+        profile_choice.height,
+        profile_choice.fps);
 
     rs2::config config;
     config.enable_stream(
@@ -391,16 +569,29 @@ int runCamera(const AppOptions& options)
         profile_choice.height,
         RS2_FORMAT_Y8,
         profile_choice.fps);
+    config.enable_stream(
+        RS2_STREAM_DEPTH,
+        depth_profile_choice.width,
+        depth_profile_choice.height,
+        RS2_FORMAT_Z16,
+        depth_profile_choice.fps);
 
     rs2::pipeline pipeline;
     const rs2::pipeline_profile active_profile = pipeline.start(config);
     configureEmitter(active_profile, options.emitter_enabled);
     configureCameraOptions(active_profile, options);
+    const rs2_intrinsics ir_intrinsics =
+        active_profile
+            .get_stream(RS2_STREAM_INFRARED, 1)
+            .as<rs2::video_stream_profile>()
+            .get_intrinsics();
 
     std::cout
         << "D435i IR1 stream: "
         << profile_choice.width << "x" << profile_choice.height
-        << " @ " << profile_choice.fps << " FPS, emitter="
+        << " @ " << profile_choice.fps << " FPS, depth="
+        << depth_profile_choice.width << "x" << depth_profile_choice.height
+        << " @ " << depth_profile_choice.fps << " FPS, emitter="
         << (options.emitter_enabled ? "on" : "off")
         << ", markers="
         << (options.detection.polarity == MarkerPolarity::Dark
@@ -495,7 +686,9 @@ int runCamera(const AppOptions& options)
             }
         }
 
-        const DetectionResult tracked = tracker.update(observation);
+        DetectionResult tracked = tracker.update(observation);
+        const rs2::depth_frame depth = frames.get_depth_frame();
+        updateCameraXyz(tracked, depth, ir_intrinsics);
 
         cv::Mat display;
         cv::cvtColor(ir_image, display, cv::COLOR_GRAY2BGR);
@@ -519,17 +712,19 @@ int runCamera(const AppOptions& options)
             !have_previous_output ||
             !sameDetection(previous_output, tracked)) {
             std::cout
-                << std::fixed << std::setprecision(2)
+                << std::fixed << std::setprecision(3)
                 << "timestamp_ms=" << timestamp_ms
                 << " found=" << (tracked.found ? "true" : "false")
-                << " center_u=" << tracked.center.x
-                << " center_v=" << tracked.center.y
                 << " bbox_x=" << tracked.bbox.x
                 << " bbox_y=" << tracked.bbox.y
                 << " bbox_w=" << tracked.bbox.width
                 << " bbox_h=" << tracked.bbox.height
                 << " blob_count=" << tracked.blob_count
                 << " confidence=" << tracked.confidence
+                << " xyz_valid=" << (tracked.xyz_valid ? "true" : "false")
+                << " x_m=" << tracked.x_m
+                << " y_m=" << tracked.y_m
+                << " z_m=" << tracked.z_m
                 << std::endl;
 
             last_print_timestamp_ms = timestamp_ms;
