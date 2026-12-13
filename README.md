@@ -86,7 +86,7 @@ cmake --build build -j2
 生成以下可执行文件：
 
 ```text
-build/detect_2d
+build/detect_3d
 build/test1
 build/pointcloud
 ```
@@ -98,13 +98,13 @@ build/pointcloud
 当前贴纸实际表现为亮斑，默认使用该模式：
 
 ```bash
-./build/detect_2d --polarity bright --emitter off
+./build/detect_3d --polarity bright --emitter off
 ```
 
 `--emitter off` 是当前实测效果最好的运行方式。如果关闭投影器后没有足够的环境红外光，可以使用外置 850nm LED，或改为：
 
 ```bash
-./build/detect_2d --polarity bright --emitter on
+./build/detect_3d --polarity bright --emitter on
 ```
 
 使用内置投影器时，D435i 的点阵可能增加背景亮点和误检。
@@ -114,19 +114,19 @@ build/pointcloud
 如果贴纸边缘表现为暗点：
 
 ```bash
-./build/detect_2d --polarity dark --emitter off
+./build/detect_3d --polarity dark --emitter off
 ```
 
 ### 保存 IR1 图像
 
 ```bash
-./build/detect_2d --polarity bright --emitter off --dump-ir /tmp/ir1.png
+./build/detect_3d --polarity bright --emitter off --dump-ir /tmp/ir1.png
 ```
 
 ### 无相机自检
 
 ```bash
-./build/detect_2d --self-test
+./build/detect_3d --self-test
 ```
 
 成功时输出：
@@ -257,7 +257,7 @@ d1 / dmax, d2 / dmax, ..., d6 / dmax
 查看完整帮助：
 
 ```bash
-./build/detect_2d --help
+./build/detect_3d --help
 ```
 
 ## 输出格式
@@ -295,7 +295,7 @@ xyz_valid=true x_m=0.042 y_m=-0.031 z_m=0.486
 依次尝试：
 
 ```bash
-./build/detect_2d \
+./build/detect_3d \
   --polarity bright \
   --emitter off \
   --local-threshold 5 \

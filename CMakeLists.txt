@@ -26,12 +26,12 @@ target_include_directories(
 )
 target_link_libraries(detect_2d_core PUBLIC ${OpenCV_LIBS})
 
-add_executable(detect_2d
+add_executable(detect_3d
     src/app.cpp
     src/detect_2d.cpp
 )
 target_link_libraries(
-    detect_2d
+    detect_3d
     PRIVATE
         detect_2d_core
         realsense2::realsense2
