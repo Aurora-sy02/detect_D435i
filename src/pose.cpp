@@ -1036,6 +1036,13 @@ public:
             filter_.errorCovPre.at<double>(1, 1));
     }
 
+    cv::Point2f velocity() const
+    {
+        return cv::Point2f(
+            static_cast<float>(filter_.statePre.at<double>(2)),
+            static_cast<float>(filter_.statePre.at<double>(3)));
+    }
+
 private:
     cv::KalmanFilter filter_;
     bool initialized_ = false;
@@ -1089,6 +1096,9 @@ struct PoseEstimator::Impl {
     cv::Vec3d raw_rvec{0.0, 0.0, 0.0};
     cv::Vec3d raw_tvec{0.0, 0.0, 0.0};
     cv::Matx33d raw_rotation = cv::Matx33d::eye();
+    cv::Vec3d raw_translation_velocity{0.0, 0.0, 0.0};
+    cv::Matx33d raw_rotation_velocity = cv::Matx33d::eye();
+    bool has_motion_model = false;
     std::array<TrackState, 18> tracks;
 
     void resetState()
@@ -1100,6 +1110,9 @@ struct PoseEstimator::Impl {
         pending.reset();
         last_output = {};
         has_raw_pose = false;
+        raw_translation_velocity = cv::Vec3d(0.0, 0.0, 0.0);
+        raw_rotation_velocity = cv::Matx33d::eye();
+        has_motion_model = false;
         for (TrackState& track : tracks) {
             track = TrackState{};
         }
@@ -1117,14 +1130,24 @@ struct PoseEstimator::Impl {
 
         cv::Mat camera_matrix_mat;
         cv::Mat(camera_matrix).copyTo(camera_matrix_mat);
-        cv::Mat rvec(3, 1, CV_64F);
+        cv::Matx33d predicted_rotation = raw_rotation;
+        cv::Vec3d predicted_translation = raw_tvec;
+        if (has_motion_model) {
+            predicted_rotation =
+                raw_rotation_velocity * raw_rotation;
+            predicted_translation =
+                raw_tvec + 0.80 * raw_translation_velocity;
+        }
+
+        cv::Mat rvec;
+        cv::Rodrigues(cv::Mat(predicted_rotation), rvec);
+        if (rvec.rows != 3 || rvec.cols != 1) {
+            rvec = rvec.reshape(1, 3);
+        }
         cv::Mat tvec(3, 1, CV_64F);
-        rvec.at<double>(0) = raw_rvec[0];
-        rvec.at<double>(1) = raw_rvec[1];
-        rvec.at<double>(2) = raw_rvec[2];
-        tvec.at<double>(0) = raw_tvec[0];
-        tvec.at<double>(1) = raw_tvec[1];
-        tvec.at<double>(2) = raw_tvec[2];
+        tvec.at<double>(0) = predicted_translation[0];
+        tvec.at<double>(1) = predicted_translation[1];
+        tvec.at<double>(2) = predicted_translation[2];
 
         std::vector<cv::Point2d> projected_double;
         cv::projectPoints(
@@ -1163,6 +1186,11 @@ struct PoseEstimator::Impl {
 
     void updateRawPose(const PoseEstimate& pose)
     {
+        if (has_raw_pose) {
+            raw_translation_velocity = pose.tvec - raw_tvec;
+            raw_rotation_velocity = pose.rotation * raw_rotation.t();
+            has_motion_model = true;
+        }
         raw_rvec = pose.rvec;
         raw_tvec = pose.tvec;
         raw_rotation = pose.rotation;
@@ -1664,6 +1692,14 @@ struct PoseEstimator::Impl {
 
         const std::vector<cv::Point2f> projected =
             projectModel(camera_matrix, distortion);
+        cv::Matx33d prior_rotation = raw_rotation;
+        cv::Vec3d prior_translation = raw_tvec;
+        if (has_motion_model) {
+            prior_rotation =
+                raw_rotation_velocity * raw_rotation;
+            prior_translation =
+                raw_tvec + 0.80 * raw_translation_velocity;
+        }
         struct PotentialMatch {
             double cost = 0.0;
             int model_index = -1;
@@ -1691,7 +1727,15 @@ struct PoseEstimator::Impl {
             predictions[static_cast<std::size_t>(model_index)] =
                 prediction;
 
-            const double gate = config.tracking_gate_px;
+            double gate = config.tracking_gate_px;
+            if (filter_available) {
+                const double speed =
+                    cv::norm(track.filter.velocity());
+                gate = std::clamp(
+                    config.tracking_gate_px + 0.75 * speed,
+                    config.tracking_gate_px,
+                    3.0 * config.tracking_gate_px);
+            }
             for (int blob_index = 0;
                  blob_index < static_cast<int>(cluster.blobs.size());
                  ++blob_index) {
@@ -1808,8 +1852,8 @@ struct PoseEstimator::Impl {
                 camera_matrix,
                 distortion,
                 config,
-                &raw_rotation,
-                &raw_tvec);
+                &prior_rotation,
+                &prior_translation);
         }
 
         if (!pose.has_value() || !pose->valid) {

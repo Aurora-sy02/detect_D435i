@@ -115,6 +115,48 @@ build/pointcloud
 无界面模式下仍会读取相机并输出全部位姿字段。程序始终丢弃排队旧帧，
 只处理当前最新的一帧，避免处理速度不足时延迟持续累积。
 
+机械臂运动场景推荐使用 848×480：
+
+```bash
+./build/detect_6d \
+  --no-gui \
+  --ir-profile 848x480@60 \
+  --exposure 8000 \
+  --gain 48 \
+  --auto-exposure off
+```
+
+未指定 `--ir-profile` 时默认使用 `848×480@60`。需要更高精度时可显式
+使用 `1280x720@30`；需要 90 FPS 时使用：
+
+```bash
+./build/detect_6d \
+  --no-gui \
+  --ir-profile 640x360@90 \
+  --exposure 4000 \
+  --gain 64 \
+  --auto-exposure off
+```
+
+带窗口运行时可以限制界面刷新率而不限制算法：
+
+```bash
+./build/detect_6d \
+  --ir-profile 848x480@60 \
+  --display-fps 30
+```
+
+当前 D435i 实机测量：
+
+| IR profile | 实际处理 FPS | 检测耗时 | 6D 跟踪耗时 | 典型 RMSE |
+|---|---:|---:|---:|---:|
+| 1280×720@30 | 30 | 5–9 ms | 0.3–0.6 ms | 0.7–1.2 px |
+| 848×480@60 | 60 | 1.5–3 ms | 0.2–0.5 ms | 0.6–0.9 px |
+| 640×360@90 | 90 | 1–1.3 ms | 0.2 ms | 0.5–0.7 px |
+
+640×360@90 需要较短曝光补偿亮度；高精度优先使用 1280×720@30，
+机械臂常规运行建议 848×480@60。
+
 窗口操作：
 
 - `q` 或 `Esc`：退出
@@ -151,7 +193,7 @@ build/pointcloud
 
 ```text
 timestamp_ms=... pose_valid=true locked=true faces=AC matched=9 inliers=7 \
-clusters=7 detect_ms=4.8 pose_ms=0.3 total_ms=5.2 \
+clusters=7 detect_ms=2.5 pose_ms=0.3 total_ms=3.0 fps=59.9 \
 reproj_rmse_px=1.01 max_reproj_px=1.95 \
 x_m=0.121 y_m=-0.014 z_m=0.446 \
 qx=0.109 qy=0.272 qz=-0.061 qw=0.954
@@ -166,6 +208,7 @@ qx=0.109 qy=0.272 qz=-0.061 qw=0.954
 | `detect_ms` | 反光点检测和聚类耗时 |
 | `pose_ms` | 6D 关联、PnP 和跟踪耗时 |
 | `total_ms` | 当前帧检测、位姿、绘制和窗口处理总耗时 |
+| `fps` | 最近一个输出窗口内实际处理的相机帧率 |
 | `faces` | 当前内点来自哪些面，例如 `AC` |
 | `matched` | 当前关联的 2D-3D 点数量 |
 | `inliers` | PnP 内点数量 |
@@ -235,12 +278,14 @@ XYZ + 四元数
 | `--max-blobs` | `18` | 每个点簇参与初始化的最大点数 |
 | `--pattern-tolerance` | `0.10` | 面模板距离签名容差 |
 | `--pose-reproj-error` | `2.0` | PnP 内点阈值，单位像素 |
-| `--pose-tracking-gate-px` | `8.0` | 跟踪关联门限 |
+| `--pose-tracking-gate-px` | `12.0` | 跟踪关联基础门限 |
 | `--pose-smoothing-alpha` | `0.35` | 平移 EMA 和四元数 SLERP 系数 |
 | `--confirm-frames` | `2` | 初始位姿连续确认帧数 |
 | `--lost-frames` | `5` | 清除锁定状态所需丢失帧数 |
 | `--print-interval-ms` | `200` | 终端输出周期 |
 | `--no-gui` | 关闭 | 不创建窗口，仅终端运行 |
+| `--ir-profile` | `848x480@60` | 指定 `WIDTHxHEIGHT@FPS` |
+| `--display-fps` | `30` | 窗口最大刷新率，算法仍处理所有最新帧 |
 | `--dump-ir PATH` | 空 | 保存一帧 IR 后退出 |
 | `--self-test` | 关闭 | 无相机自检 |
 
@@ -259,6 +304,8 @@ XYZ + 四元数
   `--cluster-radius`；如果不同物体被粘连，则降低该值。
 - 快速运动时仍丢点，可以提高 `--pose-tracking-gate-px`，但过大会
   增加相邻点误关联风险。
+- 程序会根据逐点图像速度在 `1～3` 倍基础门限内自动扩大关联范围，
+  并用上一帧平移/旋转速度预测下一帧位姿。
 - 姿态抖动明显时可降低 `--pose-smoothing-alpha`；需要更低延迟时可
   提高到接近 `1`。
 

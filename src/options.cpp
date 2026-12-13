@@ -1,7 +1,9 @@
 #include "detect_2d/options.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -133,6 +135,15 @@ void validateCameraOptions(const AppOptions& options)
     if (options.auto_exposure < -1 || options.auto_exposure > 1) {
         throw std::invalid_argument("--auto-exposure expects 'on' or 'off'");
     }
+    if ((options.ir_width == 0) != (options.ir_height == 0) ||
+        (options.ir_width == 0) != (options.ir_fps == 0) ||
+        options.ir_width < 0 || options.ir_height < 0 ||
+        options.ir_fps < 0) {
+        throw std::invalid_argument("--ir-profile is invalid");
+    }
+    if (options.display_fps < 1 || options.display_fps > 240) {
+        throw std::invalid_argument("--display-fps must be in [1, 240]");
+    }
 }
 
 } // namespace
@@ -160,12 +171,14 @@ void printUsage(const char* program)
         << "  --max-blobs VALUE         点簇最多点数(默认:18)\n"
         << "  --pattern-tolerance VALUE 面模板距离签名容差(默认:0.10)\n"
         << "  --pose-reproj-error PX    6D PnP 重投影误差上限(默认:2.0)\n"
-        << "  --pose-tracking-gate-px PX 跟踪关联门限(默认:8.0)\n"
+        << "  --pose-tracking-gate-px PX 跟踪关联门限(默认:12.0)\n"
         << "  --pose-smoothing-alpha A  位姿平滑系数，范围 0~1(默认:0.35)\n"
         << "  --confirm-frames VALUE    初始位姿确认帧数(默认:2)\n"
         << "  --lost-frames VALUE       清除锁定位姿的丢失帧数(默认:5)\n"
         << "  --print-interval-ms VALUE 控制台输出周期,单位毫秒(默认:200)\n"
         << "  --no-gui                  不创建 OpenCV 窗口，仅终端输出\n"
+        << "  --ir-profile WxH@F        指定 IR1 分辨率和帧率(默认:848x480@60)\n"
+        << "  --display-fps VALUE       窗口最大刷新率，默认 30\n"
         << "  --self-test               无相机时运行检测自检\n"
         << "  --dump-ir PATH            保存首帧 Infrared 1 图像后退出\n"
         << "  --help                    显示此帮助信息\n\n"
@@ -193,6 +206,22 @@ AppOptions parseArgs(int argc, char** argv)
             options.run_self_test = true;
         } else if (argument == "--no-gui" || argument == "--headless") {
             options.no_gui = true;
+        } else if (argument == "--ir-profile") {
+            const std::string value = requireValue(argument);
+            std::string normalized = value;
+            std::replace(normalized.begin(), normalized.end(), 'x', ' ');
+            std::replace(normalized.begin(), normalized.end(), 'X', ' ');
+            std::replace(normalized.begin(), normalized.end(), '@', ' ');
+            std::istringstream stream(normalized);
+            if (!(stream >> options.ir_width >> options.ir_height >>
+                  options.ir_fps) ||
+                !(stream >> std::ws).eof()) {
+                throw std::invalid_argument(
+                    "--ir-profile expects WIDTHxHEIGHT@FPS");
+            }
+        } else if (argument == "--display-fps") {
+            options.display_fps =
+                parseInt(argument, requireValue(argument));
         } else if (argument == "--dump-ir") {
             options.dump_ir_path = requireValue(argument);
             if (options.dump_ir_path.empty()) {

@@ -30,13 +30,16 @@ struct IrProfileChoice {
     int fps = 0;
 };
 
-IrProfileChoice selectInfraredProfile(const rs2::device& device)
+IrProfileChoice selectInfraredProfile(
+    const rs2::device& device,
+    const AppOptions& options)
 {
-    const std::vector<cv::Size> preferred_resolutions{
-        cv::Size(1280, 720),
-        cv::Size(848, 480),
-        cv::Size(640, 360)};
-    const std::vector<int> preferred_fps{30, 15, 60, 90};
+    const std::array<IrProfileChoice, 5> preferred{{
+        {848, 480, 60},
+        {1280, 720, 30},
+        {848, 480, 30},
+        {640, 360, 60},
+        {640, 360, 90}}};
 
     std::vector<IrProfileChoice> available;
     for (const rs2::sensor& sensor : device.query_sensors()) {
@@ -56,19 +59,37 @@ IrProfileChoice selectInfraredProfile(const rs2::device& device)
         }
     }
 
-    for (const cv::Size& resolution : preferred_resolutions) {
-        for (const int fps : preferred_fps) {
-            const auto match = std::find_if(
-                available.begin(),
-                available.end(),
-                [&](const IrProfileChoice& choice) {
-                    return choice.width == resolution.width &&
-                           choice.height == resolution.height &&
-                           choice.fps == fps;
-                });
-            if (match != available.end()) {
-                return *match;
-            }
+    if (options.ir_width > 0) {
+        const auto match = std::find_if(
+            available.begin(),
+            available.end(),
+            [&](const IrProfileChoice& choice) {
+                return choice.width == options.ir_width &&
+                       choice.height == options.ir_height &&
+                       choice.fps == options.ir_fps;
+            });
+        if (match == available.end()) {
+            std::string requested =
+                std::to_string(options.ir_width) + "x" +
+                std::to_string(options.ir_height) + "@" +
+                std::to_string(options.ir_fps);
+            throw std::runtime_error(
+                "Requested IR1 profile is unavailable: " + requested);
+        }
+        return *match;
+    }
+
+    for (const IrProfileChoice& requested : preferred) {
+        const auto match = std::find_if(
+            available.begin(),
+            available.end(),
+            [&](const IrProfileChoice& choice) {
+                return choice.width == requested.width &&
+                       choice.height == requested.height &&
+                       choice.fps == requested.fps;
+            });
+        if (match != available.end()) {
+            return *match;
         }
     }
 
@@ -223,7 +244,7 @@ void drawResult(
         const cv::Point point(
             cvRound(match.image.x),
             cvRound(match.image.y));
-        cv::circle(display, point, 5, color, 2, cv::LINE_AA);
+        cv::circle(display, point, 5, color, 1, cv::LINE_AA);
         cv::putText(
             display,
             std::string(faceName(match.face)) +
@@ -369,7 +390,8 @@ void printPose(
     std::size_t cluster_count,
     double detect_ms,
     double pose_ms,
-    double total_ms)
+    double total_ms,
+    double fps)
 {
     std::cout
         << std::fixed << std::setprecision(6)
@@ -378,6 +400,7 @@ void printPose(
         << " detect_ms=" << detect_ms
         << " pose_ms=" << pose_ms
         << " total_ms=" << total_ms
+        << " fps=" << fps
         << " pose_valid=" << (pose.valid ? "true" : "false")
         << " locked=" << (pose.locked ? "true" : "false")
         << " faces=" << faceMaskString(pose.face_mask)
@@ -395,12 +418,12 @@ void printPose(
         << std::endl;
 }
 
-cv::Mat makeSyntheticFrame(
+cv::Mat renderSyntheticMarkers(
     const std::vector<TargetFace>& faces,
     const cv::Matx33d& camera_matrix,
     const cv::Mat& distortion,
-    cv::Vec3d& expected_rvec,
-    cv::Vec3d& expected_tvec)
+    const cv::Vec3d& rvec_value,
+    const cv::Vec3d& tvec_value)
 {
     cv::Mat image(720, 1280, CV_8UC1, cv::Scalar(0));
     cv::Mat noise(image.size(), CV_8UC1);
@@ -408,8 +431,6 @@ cv::Mat makeSyntheticFrame(
     random.fill(noise, cv::RNG::UNIFORM, 0, 14);
     cv::add(image, noise, image);
 
-    expected_rvec = cv::Vec3d(0.08, -0.10, 0.04);
-    expected_tvec = cv::Vec3d(0.01, -0.005, 0.42);
     std::vector<cv::Point3d> object_points;
     for (const TargetModelPoint& point : targetModel()) {
         if (std::find(faces.begin(), faces.end(), point.face) != faces.end()) {
@@ -422,11 +443,11 @@ cv::Mat makeSyntheticFrame(
     cv::Mat rvec(3, 1, CV_64F);
     cv::Mat tvec(3, 1, CV_64F);
     for (int index = 0; index < 3; ++index) {
-        rvec.at<double>(index) = expected_rvec[index];
-        tvec.at<double>(index) = expected_tvec[index];
+        rvec.at<double>(index) = rvec_value[index];
+        tvec.at<double>(index) = tvec_value[index];
     }
 
-        std::vector<cv::Point2d> projected;
+    std::vector<cv::Point2d> projected;
     cv::projectPoints(
         object_points,
         rvec,
@@ -460,6 +481,23 @@ cv::Mat makeSyntheticFrame(
             cv::LINE_AA);
     }
     return image;
+}
+
+cv::Mat makeSyntheticFrame(
+    const std::vector<TargetFace>& faces,
+    const cv::Matx33d& camera_matrix,
+    const cv::Mat& distortion,
+    cv::Vec3d& expected_rvec,
+    cv::Vec3d& expected_tvec)
+{
+    expected_rvec = cv::Vec3d(0.08, -0.10, 0.04);
+    expected_tvec = cv::Vec3d(0.01, -0.005, 0.42);
+    return renderSyntheticMarkers(
+        faces,
+        camera_matrix,
+        distortion,
+        expected_rvec,
+        expected_tvec);
 }
 
 } // namespace
@@ -556,6 +594,41 @@ int runSelfTest()
         return 1;
     }
 
+    PoseEstimator moving_estimator(pose_config);
+    int moving_valid_frames = 0;
+    for (int frame = 0; frame < 10; ++frame) {
+        const cv::Vec3d moving_rvec(
+            0.08 + 0.006 * frame,
+            -0.10 - 0.004 * frame,
+            0.04 + 0.008 * frame);
+        const cv::Vec3d moving_tvec(
+            0.01 + 0.006 * frame,
+            -0.005 - 0.003 * frame,
+            0.42 + 0.002 * frame);
+        const cv::Mat moving_image = renderSyntheticMarkers(
+            {TargetFace::A, TargetFace::C},
+            camera_matrix,
+            distortion,
+            moving_rvec,
+            moving_tvec);
+        const std::vector<MarkerCluster> moving_clusters =
+            detectMarkerClusters(moving_image, detection);
+        const PoseEstimate moving_pose = moving_estimator.update(
+            moving_clusters,
+            camera_matrix,
+            distortion,
+            static_cast<double>(frame) * 16.667);
+        if (moving_pose.valid) {
+            ++moving_valid_frames;
+        }
+    }
+    if (moving_valid_frames < 8) {
+        std::cerr
+            << "Self-test failed: motion prediction lost tracking"
+            << " valid_frames=" << moving_valid_frames << '\n';
+        return 1;
+    }
+
     cv::Vec3d single_expected_rvec;
     cv::Vec3d single_expected_tvec;
     cv::Mat single_face_image = makeSyntheticFrame(
@@ -602,7 +675,7 @@ int runSelfTest()
 
     std::cout
         << "Self-test passed: multi-face initialization, 6D PnP, "
-           "single-face tracking and quaternion checks\n";
+           "motion prediction, single-face tracking and quaternion checks\n";
     return 0;
 }
 
@@ -616,7 +689,8 @@ int runCamera(const AppOptions& options)
     }
 
     const rs2::device device = devices.front();
-    const IrProfileChoice profile_choice = selectInfraredProfile(device);
+    const IrProfileChoice profile_choice =
+        selectInfraredProfile(device, options);
 
     rs2::config config;
     config.enable_stream(
@@ -668,7 +742,7 @@ int runCamera(const AppOptions& options)
             CV_8UC1,
             const_cast<void*>(infrared.get_data()),
             infrared.get_stride_in_bytes());
-        const cv::Mat ir_image = wrapped.clone();
+        const cv::Mat ir_image = wrapped;
         if (!cv::imwrite(options.dump_ir_path, ir_image)) {
             throw std::runtime_error(
                 "Failed to save the IR frame to '" +
@@ -691,6 +765,10 @@ int runCamera(const AppOptions& options)
     PoseEstimator pose_estimator(options.pose);
     double last_print_timestamp_ms =
         -std::numeric_limits<double>::infinity();
+    auto fps_window_start = std::chrono::steady_clock::now();
+    int frames_since_print = 0;
+    auto last_display = fps_window_start -
+        std::chrono::seconds(1);
 
     while (true) {
         const auto frame_start = std::chrono::steady_clock::now();
@@ -714,7 +792,7 @@ int runCamera(const AppOptions& options)
             CV_8UC1,
             const_cast<void*>(infrared.get_data()),
             infrared.get_stride_in_bytes());
-        const cv::Mat ir_image = wrapped.clone();
+        const cv::Mat ir_image = wrapped;
         const auto detect_start = std::chrono::steady_clock::now();
         const std::vector<MarkerCluster> clusters =
             detectMarkerClusters(ir_image, options.detection);
@@ -726,8 +804,17 @@ int runCamera(const AppOptions& options)
             distortion,
             timestamp_ms);
         const auto pose_end = std::chrono::steady_clock::now();
+        ++frames_since_print;
 
-        if (!options.no_gui) {
+        const auto before_display = std::chrono::steady_clock::now();
+        const double display_interval_ms =
+            1000.0 / static_cast<double>(options.display_fps);
+        const double since_display_ms =
+            std::chrono::duration<double, std::milli>(
+                before_display - last_display)
+                .count();
+        if (!options.no_gui &&
+            since_display_ms >= display_interval_ms) {
             cv::Mat display;
             cv::cvtColor(ir_image, display, cv::COLOR_GRAY2BGR);
             drawResult(
@@ -739,6 +826,7 @@ int runCamera(const AppOptions& options)
                 options.emitter_enabled,
                 options.detection.polarity);
             cv::imshow(window_name, display);
+            last_display = before_display;
 
             const int key = cv::waitKey(1);
             if (key == 'q' || key == 'Q' || key == 27) {
@@ -755,14 +843,24 @@ int runCamera(const AppOptions& options)
                            end - start)
                     .count();
             };
+            const double fps =
+                static_cast<double>(frames_since_print) /
+                std::max(
+                    1e-6,
+                    std::chrono::duration<double>(
+                        frame_end - fps_window_start)
+                        .count());
             printPose(
                 timestamp_ms,
                 pose,
                 clusters.size(),
                 to_ms(detect_start, pose_start),
                 to_ms(pose_start, pose_end),
-                to_ms(frame_start, frame_end));
+                to_ms(frame_start, frame_end),
+                fps);
             last_print_timestamp_ms = timestamp_ms;
+            fps_window_start = frame_end;
+            frames_since_print = 0;
         }
     }
 

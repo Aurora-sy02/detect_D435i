@@ -12,6 +12,10 @@ struct AppOptions {
     PoseConfig pose;
     bool emitter_enabled = false;
     bool no_gui = false;
+    int ir_width = 848;
+    int ir_height = 480;
+    int ir_fps = 60;
+    int display_fps = 30;
     bool show_help = false;
     bool run_self_test = false;
     std::string dump_ir_path;

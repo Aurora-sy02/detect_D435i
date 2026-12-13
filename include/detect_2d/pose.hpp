@@ -14,7 +14,7 @@ struct PoseConfig {
     double homography_rmse_px = 2.0;
     double reproj_error_px = 2.0;
     double max_reproj_error_px = 4.0;
-    double tracking_gate_px = 8.0;
+    double tracking_gate_px = 12.0;
     double smoothing_alpha = 0.35;
     double min_inlier_ratio = 0.75;
     int init_min_points_per_face = 5;
