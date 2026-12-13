@@ -3,24 +3,15 @@
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <limits>
-#include <set>
+#include <numeric>
 #include <stdexcept>
 #include <vector>
 
 namespace detect_2d {
 namespace {
-
-struct BlobCandidate {
-    cv::Point2f center;
-    int area = 0;
-    int peak = 0;
-    double contrast = 0.0;
-};
 
 double squaredDistance(const cv::Point2f& lhs, const cv::Point2f& rhs)
 {
@@ -29,75 +20,45 @@ double squaredDistance(const cv::Point2f& lhs, const cv::Point2f& rhs)
            static_cast<double>(delta.y) * delta.y;
 }
 
-const std::array<cv::Point2f, 4> kMarkerLayout{{
-    {0.0F, 0.0F},
-    {25.0F, 0.0F},
-    {12.0F, 14.0F},
-    {0.0F, 20.0F}}};
+class DisjointSet {
+public:
+    explicit DisjointSet(std::size_t size)
+        : parent_(size), rank_(size, 0)
+    {
+        std::iota(parent_.begin(), parent_.end(), 0);
+    }
 
-std::array<double, 6> shapeSignature(const std::array<cv::Point2f, 4>& points)
-{
-    std::array<double, 6> distances{};
-    std::size_t index = 0;
+    std::size_t find(std::size_t index)
+    {
+        if (parent_[index] != index) {
+            parent_[index] = find(parent_[index]);
+        }
+        return parent_[index];
+    }
 
-    for (std::size_t first = 0; first < points.size(); ++first) {
-        for (std::size_t second = first + 1; second < points.size(); ++second) {
-            distances[index++] = std::sqrt(squaredDistance(points[first], points[second]));
+    void unite(std::size_t lhs, std::size_t rhs)
+    {
+        lhs = find(lhs);
+        rhs = find(rhs);
+        if (lhs == rhs) {
+            return;
+        }
+
+        if (rank_[lhs] < rank_[rhs]) {
+            std::swap(lhs, rhs);
+        }
+        parent_[rhs] = lhs;
+        if (rank_[lhs] == rank_[rhs]) {
+            ++rank_[lhs];
         }
     }
 
-    std::sort(distances.begin(), distances.end(), std::greater<double>());
-    const double longest = distances.front();
-    if (longest <= std::numeric_limits<double>::epsilon()) {
-        return {};
-    }
+private:
+    std::vector<std::size_t> parent_;
+    std::vector<int> rank_;
+};
 
-    for (double& distance : distances) {
-        distance /= longest;
-    }
-    return distances;
-}
-
-double patternError(
-    const std::array<cv::Point2f, 4>& observed_points,
-    double& minimum_pair_distance)
-{
-    static const std::array<double, 6> expected_signature =
-        shapeSignature(kMarkerLayout);
-
-    std::array<double, 6> observed_distances{};
-    std::size_t index = 0;
-    double minimum_distance = std::numeric_limits<double>::infinity();
-
-    for (std::size_t first = 0; first < observed_points.size(); ++first) {
-        for (std::size_t second = first + 1; second < observed_points.size(); ++second) {
-            const double distance = std::sqrt(
-                squaredDistance(observed_points[first], observed_points[second]));
-            observed_distances[index++] = distance;
-            minimum_distance = std::min(minimum_distance, distance);
-        }
-    }
-
-    minimum_pair_distance = minimum_distance;
-    std::sort(
-        observed_distances.begin(),
-        observed_distances.end(),
-        std::greater<double>());
-
-    const double longest = observed_distances.front();
-    if (longest <= std::numeric_limits<double>::epsilon()) {
-        return std::numeric_limits<double>::infinity();
-    }
-
-    double error = 0.0;
-    for (std::size_t i = 0; i < observed_distances.size(); ++i) {
-        const double normalized = observed_distances[i] / longest;
-        error += std::abs(normalized - expected_signature[i]);
-    }
-    return error / static_cast<double>(observed_distances.size());
-}
-
-std::vector<BlobCandidate> extractBlobCandidates(
+std::vector<ImageBlob> extractBlobCandidates(
     const cv::Mat& ir_image,
     const DetectionConfig& config)
 {
@@ -113,6 +74,16 @@ std::vector<BlobCandidate> extractBlobCandidates(
         cv::Size(config.top_hat_kernel, config.top_hat_kernel));
 
     const bool detect_dark = config.polarity == MarkerPolarity::Dark;
+    const double resolution_scale =
+        static_cast<double>(ir_image.cols) / 1280.0;
+    const int effective_min_area = std::max(
+        1,
+        static_cast<int>(std::lround(
+            config.min_area * resolution_scale * resolution_scale)));
+    const int effective_max_area = std::max(
+        effective_min_area,
+        static_cast<int>(std::lround(
+            config.max_area * resolution_scale * resolution_scale)));
     cv::Mat local_contrast;
     cv::morphologyEx(
         smoothed,
@@ -149,7 +120,7 @@ std::vector<BlobCandidate> extractBlobCandidates(
         8,
         CV_32S);
 
-    std::vector<BlobCandidate> candidates;
+    std::vector<ImageBlob> candidates;
     candidates.reserve(static_cast<std::size_t>(std::max(0, component_count - 1)));
 
     for (int label = 1; label < component_count; ++label) {
@@ -159,7 +130,7 @@ std::vector<BlobCandidate> extractBlobCandidates(
         const int width = stats.at<int>(label, cv::CC_STAT_WIDTH);
         const int height = stats.at<int>(label, cv::CC_STAT_HEIGHT);
 
-        if (area < config.min_area || area > config.max_area) {
+        if (area < effective_min_area || area > effective_max_area) {
             continue;
         }
 
@@ -167,7 +138,7 @@ std::vector<BlobCandidate> extractBlobCandidates(
         const int longer_side = std::max(width, height);
         const double fill_ratio =
             static_cast<double>(area) / static_cast<double>(width * height);
-        if (longer_side > 2.5 * shorter_side || fill_ratio < 0.25) {
+        if (longer_side > 3.5 * shorter_side || fill_ratio < 0.20) {
             continue;
         }
 
@@ -204,201 +175,156 @@ std::vector<BlobCandidate> extractBlobCandidates(
             continue;
         }
 
-        BlobCandidate candidate;
+        const double contrast = contrast_sum / contrast_count;
+        const double intensity_score = detect_dark
+            ? 1.0 - std::clamp(extreme_intensity / 255.0, 0.0, 1.0)
+            : std::clamp(extreme_intensity / 255.0, 0.0, 1.0);
+        const double contrast_score =
+            std::clamp(contrast / 64.0, 0.0, 1.0);
+
+        ImageBlob candidate;
         candidate.center = cv::Point2f(
             static_cast<float>(centroids.at<double>(label, 0)),
             static_cast<float>(centroids.at<double>(label, 1)));
         candidate.area = area;
         candidate.peak = extreme_intensity;
-        candidate.contrast = contrast_sum / contrast_count;
+        candidate.contrast = contrast;
+        candidate.quality =
+            0.55 * intensity_score + 0.45 * contrast_score;
         candidates.push_back(candidate);
     }
 
     return candidates;
 }
 
+MarkerCluster makeCluster(
+    const std::vector<ImageBlob>& candidates,
+    const std::vector<std::size_t>& indices,
+    const cv::Size& image_size)
+{
+    MarkerCluster cluster;
+    cluster.detected_this_frame = true;
+    cluster.blobs.reserve(indices.size());
+
+    int min_x = image_size.width - 1;
+    int min_y = image_size.height - 1;
+    int max_x = 0;
+    int max_y = 0;
+    cv::Point2f center{0.0F, 0.0F};
+    double quality_sum = 0.0;
+
+    for (const std::size_t index : indices) {
+        const ImageBlob& blob = candidates[index];
+        cluster.blobs.push_back(blob);
+        center += blob.center;
+        quality_sum += blob.quality;
+        min_x = std::min(min_x, static_cast<int>(std::floor(blob.center.x)));
+        min_y = std::min(min_y, static_cast<int>(std::floor(blob.center.y)));
+        max_x = std::max(max_x, static_cast<int>(std::ceil(blob.center.x)));
+        max_y = std::max(max_y, static_cast<int>(std::ceil(blob.center.y)));
+    }
+
+    const float inverse_count =
+        1.0F / static_cast<float>(cluster.blobs.size());
+    cluster.center = center * inverse_count;
+    cluster.bbox = cv::Rect(
+        min_x,
+        min_y,
+        std::max(1, max_x - min_x + 1),
+        std::max(1, max_y - min_y + 1));
+    cluster.confidence =
+        (quality_sum / static_cast<double>(cluster.blobs.size())) *
+        std::min(1.0, static_cast<double>(cluster.blobs.size()) / 12.0);
+    return cluster;
+}
+
 } // namespace
 
-std::vector<DetectionResult> detectReflectiveClusters(
+std::vector<MarkerCluster> detectMarkerClusters(
     const cv::Mat& ir_image,
     const DetectionConfig& config)
 {
-    const std::vector<BlobCandidate> candidates = extractBlobCandidates(ir_image, config);
-    std::vector<DetectionResult> results;
+    const std::vector<ImageBlob> candidates =
+        extractBlobCandidates(ir_image, config);
+    std::vector<MarkerCluster> results;
 
-    if (candidates.size() < 4) {
+    if (candidates.size() < static_cast<std::size_t>(config.min_blobs)) {
         return results;
     }
 
-    std::vector<std::vector<std::size_t>> clusters;
-    std::set<std::vector<std::size_t>> unique_clusters;
+    const double scale = static_cast<double>(ir_image.cols) / 1280.0;
+    const double radius = std::max(6.0, config.cluster_radius * scale);
+    const double radius_squared = radius * radius;
 
-    for (std::size_t seed = 0; seed < candidates.size(); ++seed) {
-        std::vector<std::size_t> cluster{seed};
-        for (std::size_t other = 0; other < candidates.size(); ++other) {
-            if (other != seed &&
-                squaredDistance(candidates[seed].center, candidates[other].center) <=
-                    config.cluster_radius * config.cluster_radius) {
-                cluster.push_back(other);
+    DisjointSet sets(candidates.size());
+    for (std::size_t first = 0; first < candidates.size(); ++first) {
+        for (std::size_t second = first + 1;
+             second < candidates.size();
+             ++second) {
+            if (squaredDistance(
+                    candidates[first].center,
+                    candidates[second].center) <= radius_squared) {
+                sets.unite(first, second);
             }
-        }
-
-        if (cluster.size() >= static_cast<std::size_t>(config.min_blobs) &&
-            cluster.size() <= static_cast<std::size_t>(config.max_blobs)) {
-            std::sort(cluster.begin(), cluster.end());
-            if (!unique_clusters.insert(cluster).second) {
-                continue;
-            }
-            clusters.push_back(std::move(cluster));
         }
     }
 
-    for (const std::vector<std::size_t>& cluster : clusters) {
-        for (std::size_t a = 0; a + 3 < cluster.size(); ++a) {
-            for (std::size_t b = a + 1; b + 2 < cluster.size(); ++b) {
-                for (std::size_t c = b + 1; c + 1 < cluster.size(); ++c) {
-                    for (std::size_t d = c + 1; d < cluster.size(); ++d) {
-                        const std::array<std::size_t, 4> indices{
-                            cluster[a], cluster[b], cluster[c], cluster[d]};
-                        std::array<cv::Point2f, 4> observed_points{};
-                        int minimum_area = std::numeric_limits<int>::max();
-                        int maximum_area = 0;
-                        double mean_peak = 0.0;
-                        double mean_contrast = 0.0;
+    std::vector<std::vector<std::size_t>> components(candidates.size());
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+        components[sets.find(index)].push_back(index);
+    }
 
-                        for (std::size_t i = 0; i < indices.size(); ++i) {
-                            const BlobCandidate& candidate = candidates[indices[i]];
-                            observed_points[i] = candidate.center;
-                            minimum_area = std::min(minimum_area, candidate.area);
-                            maximum_area = std::max(maximum_area, candidate.area);
-                            mean_peak += candidate.peak;
-                            mean_contrast += candidate.contrast;
-                        }
-
-                        if (maximum_area > 8 * minimum_area) {
-                            continue;
-                        }
-                        std::array<int, 4> sorted_areas{};
-                        for (std::size_t i = 0; i < indices.size(); ++i) {
-                            sorted_areas[i] = candidates[indices[i]].area;
-                        }
-                        std::sort(
-                            sorted_areas.begin(),
-                            sorted_areas.end(),
-                            std::greater<int>());
-                        if (sorted_areas[0] < 1.8 * sorted_areas[1]) {
-                            continue;
-                        }
-
-                        double minimum_pair_distance = 0.0;
-                        const double error =
-                            patternError(observed_points, minimum_pair_distance);
-                        if (!std::isfinite(error) ||
-                            error > config.pattern_tolerance ||
-                            minimum_pair_distance < 4.0) {
-                            continue;
-                        }
-
-                        mean_peak /= static_cast<double>(indices.size());
-                        mean_contrast /= static_cast<double>(indices.size());
-
-                        cv::Point2f center{0.0F, 0.0F};
-                        int min_x = ir_image.cols - 1;
-                        int min_y = ir_image.rows - 1;
-                        int max_x = 0;
-                        int max_y = 0;
-                        for (const cv::Point2f& point : observed_points) {
-                            center += point;
-                            min_x = std::min(min_x, static_cast<int>(std::floor(point.x)));
-                            min_y = std::min(min_y, static_cast<int>(std::floor(point.y)));
-                            max_x = std::max(max_x, static_cast<int>(std::ceil(point.x)));
-                            max_y = std::max(max_y, static_cast<int>(std::ceil(point.y)));
-                        }
-                        center.x /= static_cast<float>(observed_points.size());
-                        center.y /= static_cast<float>(observed_points.size());
-
-                        const int bbox_width = max_x - min_x + 1;
-                        const int bbox_height = max_y - min_y + 1;
-                        const double bbox_aspect =
-                            static_cast<double>(std::max(bbox_width, bbox_height)) /
-                            static_cast<double>(std::max(
-                                1,
-                                std::min(bbox_width, bbox_height)));
-                        if (bbox_aspect > 4.0) {
-                            continue;
-                        }
-
-                        double mean_radius = 0.0;
-                        for (const cv::Point2f& point : observed_points) {
-                            mean_radius += std::sqrt(squaredDistance(point, center));
-                        }
-                        mean_radius /= static_cast<double>(observed_points.size());
-
-                        const double shape_score =
-                            config.pattern_tolerance > 0.0
-                                ? 1.0 - std::clamp(
-                                      error / config.pattern_tolerance,
-                                      0.0,
-                                      1.0)
-                                : 1.0;
-                        const double compactness =
-                            1.0 - std::clamp(
-                                      mean_radius / config.cluster_radius,
-                                      0.0,
-                                      1.0);
-                        const double peak_score =
-                            std::clamp(mean_peak / 255.0, 0.0, 1.0);
-                        const double contrast_score =
-                            std::clamp(mean_contrast / 64.0, 0.0, 1.0);
-                        const double polarity_score =
-                            config.polarity == MarkerPolarity::Dark
-                                ? contrast_score
-                                : peak_score;
-                        const double score =
-                            0.50 * shape_score +
-                            0.15 * compactness +
-                            0.20 * polarity_score +
-                            0.15 * contrast_score;
-
-                        if (score < config.min_confidence) {
-                            continue;
-                        }
-
-                        DetectionResult result;
-                        result.detected_this_frame = true;
-                        result.center = center;
-                        result.blob_count = static_cast<int>(observed_points.size());
-                        result.confidence = score;
-                        result.blobs.assign(
-                            observed_points.begin(),
-                            observed_points.end());
-                        result.bbox = cv::Rect(
-                            min_x,
-                            min_y,
-                            std::max(1, bbox_width),
-                            std::max(1, bbox_height));
-                        results.push_back(std::move(result));
-                    }
-                }
-            }
+    for (const std::vector<std::size_t>& component : components) {
+        if (component.size() < static_cast<std::size_t>(config.min_blobs)) {
+            continue;
         }
+
+        std::vector<std::size_t> selected = component;
+        if (selected.size() > static_cast<std::size_t>(config.max_blobs)) {
+            cv::Point2f median_center{0.0F, 0.0F};
+            for (const std::size_t index : selected) {
+                median_center += candidates[index].center;
+            }
+            median_center *=
+                1.0F / static_cast<float>(selected.size());
+            std::sort(
+                selected.begin(),
+                selected.end(),
+                [&](std::size_t lhs, std::size_t rhs) {
+                    return squaredDistance(
+                               candidates[lhs].center,
+                               median_center) <
+                           squaredDistance(
+                               candidates[rhs].center,
+                               median_center);
+                });
+            selected.resize(
+                static_cast<std::size_t>(config.max_blobs));
+            std::sort(selected.begin(), selected.end());
+        }
+        results.push_back(
+            makeCluster(candidates, selected, ir_image.size()));
     }
 
     std::sort(
         results.begin(),
         results.end(),
-        [](const DetectionResult& lhs, const DetectionResult& rhs) {
+        [](const MarkerCluster& lhs, const MarkerCluster& rhs) {
+            if (lhs.blobs.size() != rhs.blobs.size()) {
+                return lhs.blobs.size() > rhs.blobs.size();
+            }
             return lhs.confidence > rhs.confidence;
         });
+
     return results;
 }
 
-DetectionResult detectReflectiveCluster(
+MarkerCluster detectMarkerCluster(
     const cv::Mat& ir_image,
     const DetectionConfig& config)
 {
-    std::vector<DetectionResult> results =
-        detectReflectiveClusters(ir_image, config);
+    const std::vector<MarkerCluster> results =
+        detectMarkerClusters(ir_image, config);
     if (results.empty()) {
         return {};
     }

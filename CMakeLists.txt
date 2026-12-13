@@ -16,7 +16,7 @@ set(DETECT_2D_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include)
 add_library(detect_2d_core STATIC
     src/detection.cpp
     src/options.cpp
-    src/tracker.cpp
+    src/pose.cpp
 )
 target_include_directories(
     detect_2d_core
@@ -26,6 +26,19 @@ target_include_directories(
 )
 target_link_libraries(detect_2d_core PUBLIC ${OpenCV_LIBS})
 
+add_executable(detect_6d
+    src/app.cpp
+    src/detect_2d.cpp
+)
+target_link_libraries(
+    detect_6d
+    PRIVATE
+        detect_2d_core
+        realsense2::realsense2
+        ${OpenCV_LIBS}
+)
+
+# Compatibility entry point for the existing command name.
 add_executable(detect_3d
     src/app.cpp
     src/detect_2d.cpp

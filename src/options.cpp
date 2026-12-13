@@ -58,21 +58,12 @@ void validateConfig(const DetectionConfig& config)
         throw std::invalid_argument("--cluster-radius must be positive");
     }
     if (config.min_blobs < 4 || config.max_blobs < config.min_blobs ||
-        config.max_blobs > 12) {
+        config.max_blobs > 32) {
         throw std::invalid_argument(
-            "--min-blobs/--max-blobs must satisfy 4 <= min <= max <= 12");
+            "--min-blobs/--max-blobs must satisfy 4 <= min <= max <= 32");
     }
-    if (config.pattern_tolerance < 0.0 || config.pattern_tolerance > 0.5) {
-        throw std::invalid_argument("--pattern-tolerance must be in [0, 0.5]");
-    }
-    if (config.min_confidence < 0.0 || config.min_confidence > 1.0) {
-        throw std::invalid_argument("--min-confidence must be in [0, 1]");
-    }
-    if (config.confirm_frames < 1) {
-        throw std::invalid_argument("--confirm-frames must be at least 1");
-    }
-    if (config.lost_frames < 1) {
-        throw std::invalid_argument("--lost-frames must be at least 1");
+    if (config.pattern_tolerance < 0.0 || config.pattern_tolerance > 0.25) {
+        throw std::invalid_argument("--pattern-tolerance must be in [0, 0.25]");
     }
     if (config.print_interval_ms < 0) {
         throw std::invalid_argument("--print-interval-ms must be non-negative");
@@ -80,11 +71,45 @@ void validateConfig(const DetectionConfig& config)
     if (config.top_hat_kernel < 3 || config.top_hat_kernel % 2 == 0) {
         throw std::invalid_argument("top-hat kernel must be a positive odd number >= 3");
     }
-    if (config.tracking_jump_limit <= 0.0) {
-        throw std::invalid_argument("tracking jump limit must be positive");
+}
+
+void validatePoseConfig(const PoseConfig& config)
+{
+    if (config.signature_tolerance < 0.0 ||
+        config.signature_tolerance > 0.25) {
+        throw std::invalid_argument(
+            "--pattern-tolerance must be in [0, 0.25]");
+    }
+    if (config.homography_rmse_px <= 0.0 ||
+        config.reproj_error_px <= 0.0 ||
+        config.max_reproj_error_px < config.reproj_error_px) {
+        throw std::invalid_argument(
+            "pose reprojection thresholds are invalid");
+    }
+    if (config.tracking_gate_px <= 0.0) {
+        throw std::invalid_argument(
+            "--pose-tracking-gate-px must be positive");
     }
     if (config.smoothing_alpha <= 0.0 || config.smoothing_alpha > 1.0) {
-        throw std::invalid_argument("smoothing alpha must be in (0, 1]");
+        throw std::invalid_argument(
+            "--pose-smoothing-alpha must be in (0, 1]");
+    }
+    if (config.init_min_points_per_face < 4 ||
+        config.init_min_points_per_face > 6) {
+        throw std::invalid_argument(
+            "minimum points per initialization face must be in [4, 6]");
+    }
+    if (config.init_min_inliers < 6) {
+        throw std::invalid_argument(
+            "pose initialization requires at least 6 inliers");
+    }
+    if (config.track_min_inliers < 4) {
+        throw std::invalid_argument(
+            "pose tracking requires at least 4 inliers");
+    }
+    if (config.confirm_frames < 1 || config.lost_frames < 1) {
+        throw std::invalid_argument(
+            "pose confirmation and loss frame counts must be positive");
     }
 }
 
@@ -107,31 +132,33 @@ void printUsage(const char* program)
 {
     std::cout
         << "用法：" << program << " [选项]\n\n"
-        << "从 D435i 的 Infrared 1 图像中检测一个红外反光标记点簇。\n\n"
+        << "从 D435i Infrared 1 图像中识别六棱柱 A/B/C 三面并输出 6D 位姿。\n\n"
         << "选项：\n"
         << "  --emitter on|off          开启或关闭 D435i 红外投影器（默认：关闭）\n"
         << "  --polarity dark|bright    检测暗斑或亮斑（默认：亮斑）\n"
         << "  --exposure VALUE          设置红外手动曝光，并关闭自动曝光\n"
         << "  --gain VALUE              设置红外增益，并关闭自动曝光\n"
         << "  --auto-exposure on|off    开启或关闭红外自动曝光\n"
-        << "  --local-threshold VALUE   顶帽/黑帽局部对比度阈值(默认:8)\n"
-        << "  --min-peak VALUE          亮斑模式最小灰度值(默认:80)\n"
+        << "  --local-threshold VALUE   顶帽/黑帽局部对比度阈值(默认:15)\n"
+        << "  --min-peak VALUE          亮斑模式最小灰度值(默认:100)\n"
         << "  --max-dark-peak VALUE     暗斑模式最大灰度值(默认:215)\n"
-        << "  --min-area VALUE          连通域最小面积(默认:3)\n"
-        << "  --max-area VALUE          连通域最大面积(默认:80)\n"
-        << "  --cluster-radius VALUE    候选点最大聚类距离，单位像素(默认:50)\n"
-        << "  --min-blobs VALUE         四点匹配前点簇最少点数，范围 4~6)默认:4)\n"
-        << "  --max-blobs VALUE         点簇最多点数(默认:10)\n"
-        << "  --pattern-tolerance VALUE 四点形状归一化误差上限(默认:0.15)\n"
-        << "  --min-confidence VALUE    最低匹配置信度，范围 0~1(默认:0.75)\n"
-        << "  --confirm-frames VALUE    确认目标所需连续帧数(默认:3)\n"
-        << "  --lost-frames VALUE       取消目标的连续丢失帧数(默认:20)\n"
+        << "  --min-area VALUE          1280x720 下连通域最小面积(默认:25)\n"
+        << "  --max-area VALUE          1280x720 下连通域最大面积(默认:200)\n"
+        << "  --cluster-radius VALUE    1280x720 下候选点聚类距离(默认:45)\n"
+        << "  --min-blobs VALUE         点簇最少点数(默认:4)\n"
+        << "  --max-blobs VALUE         点簇最多点数(默认:18)\n"
+        << "  --pattern-tolerance VALUE 面模板距离签名容差(默认:0.10)\n"
+        << "  --pose-reproj-error PX    6D PnP 重投影误差上限(默认:2.0)\n"
+        << "  --pose-tracking-gate-px PX 跟踪关联门限(默认:8.0)\n"
+        << "  --pose-smoothing-alpha A  位姿平滑系数，范围 0~1(默认:0.35)\n"
+        << "  --confirm-frames VALUE    初始位姿确认帧数(默认:2)\n"
+        << "  --lost-frames VALUE       清除锁定位姿的丢失帧数(默认:5)\n"
         << "  --print-interval-ms VALUE 控制台输出周期,单位毫秒(默认:200)\n"
+        << "  --no-gui                  不创建 OpenCV 窗口，仅终端输出\n"
         << "  --self-test               无相机时运行检测自检\n"
         << "  --dump-ir PATH            保存首帧 Infrared 1 图像后退出\n"
         << "  --help                    显示此帮助信息\n\n"
-        << "贴纸布局:3 mm 主点位于 (0,0) mm,2 mm 点位于\n"
-        << "(25,0)、(12,14) 和 (0,20) mm。允许等比缩放和旋转。\n\n"
+        << "目标模型:A/B/C 三面各 6 个 3 mm 反光点。\n\n"
         << "在图像窗口中按 q 或 Esc 退出。\n";
 }
 
@@ -153,6 +180,8 @@ AppOptions parseArgs(int argc, char** argv)
             options.show_help = true;
         } else if (argument == "--self-test") {
             options.run_self_test = true;
+        } else if (argument == "--no-gui" || argument == "--headless") {
+            options.no_gui = true;
         } else if (argument == "--dump-ir") {
             options.dump_ir_path = requireValue(argument);
             if (options.dump_ir_path.empty()) {
@@ -219,24 +248,35 @@ AppOptions parseArgs(int argc, char** argv)
         } else if (argument == "--pattern-tolerance") {
             options.detection.pattern_tolerance =
                 parseDouble(argument, requireValue(argument));
-        } else if (argument == "--min-confidence") {
-            options.detection.min_confidence =
-                parseDouble(argument, requireValue(argument));
         } else if (argument == "--confirm-frames") {
-            options.detection.confirm_frames =
+            options.pose.confirm_frames =
                 parseInt(argument, requireValue(argument));
         } else if (argument == "--lost-frames") {
-            options.detection.lost_frames =
+            options.pose.lost_frames =
                 parseInt(argument, requireValue(argument));
         } else if (argument == "--print-interval-ms") {
             options.detection.print_interval_ms =
                 parseInt(argument, requireValue(argument));
+        } else if (argument == "--pose-reproj-error") {
+            options.pose.reproj_error_px =
+                parseDouble(argument, requireValue(argument));
+            options.pose.max_reproj_error_px =
+                2.0 * options.pose.reproj_error_px;
+        } else if (argument == "--pose-tracking-gate-px") {
+            options.pose.tracking_gate_px =
+                parseDouble(argument, requireValue(argument));
+        } else if (argument == "--pose-smoothing-alpha") {
+            options.pose.smoothing_alpha =
+                parseDouble(argument, requireValue(argument));
         } else {
             throw std::invalid_argument("unknown option: " + argument);
         }
     }
 
     validateConfig(options.detection);
+    options.pose.signature_tolerance =
+        options.detection.pattern_tolerance;
+    validatePoseConfig(options.pose);
     validateCameraOptions(options);
     return options;
 }

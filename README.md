@@ -1,74 +1,64 @@
-# D435i 红外反光标记检测与三维位置输出
+# D435i 六棱柱红外目标 6D 位姿
 
-本项目使用 Intel RealSense D435i 的 `Infrared 1` 图像检测红外反光标记组，输出标记点簇是否存在、二维中心、边界框，以及目标中心在相机坐标系下的三维位置。
+本工程使用 Intel RealSense D435i 的 `Infrared 1` 图像检测六棱柱
+表面上的反光贴纸，并输出棱柱几何中心相对 IR1 相机坐标系的
+XYZ 位置和 `qx, qy, qz, qw` 四元数。
 
-当前程序针对以下场景进行了实测：
+目标布局为 A/B/C 三个固定可见面，每面 6 个 3 mm 反光点。程序不使用
+逐点深度，而是通过多面 2D-3D 对应和 PnP 求解米制位姿。
 
-- 黑色或深色背景上的明亮反光点。
-- 白色或高亮背景上的暗色标记边缘。
-- 近距离工作，推荐距离约 `0.3～0.5 m`。
-- 使用一个 3 mm 主点和三个 2 mm 编码点组成非对称四点图案。
+## 坐标定义
 
-程序输出的是四个标记点形成的点簇中心和包围框，不检测白色柱体或其他完整物体轮廓。
+- 原点：六棱柱几何中心
+- `+X`：沿棱柱长轴向右
+- `+Y`：向下
+- `+Z`：向前，即 IR1 光轴方向
+- A 面在参考姿态下朝向相机，外法线为 `-Z`
+- B/C 面相对 A 面分别绕 `+X` 旋转 `+60°/-60°`
 
-## 功能
-
-- 只读取 D435i `Infrared 1` 的 `Y8` 图像。
-- 同时启用同分辨率 Depth 流，通过目标附近有效深度中值计算三维位置。
-- 使用 IR1 内参将目标中心反投影为相机坐标系 `x/y/z`，单位为米。
-- 自动选择 `848×480@60`、`848×480@30`、`640×360@60` 或 `640×360@30`。
-- 支持亮斑和暗斑两种检测极性。
-- 亮斑使用顶帽滤波 `MORPH_TOPHAT`。
-- 暗斑使用黑帽滤波 `MORPH_BLACKHAT`。
-- 使用连通域分析提取候选点。
-- 根据距离将候选点聚合为点簇。
-- 使用四点距离比例匹配预设贴纸布局。
-- 使用连续帧确认、位置关联和中心平滑抑制误检和抖动。
-- 支持内置红外投影器开关。
-- 支持保存原始 IR1 图像和无需相机的合成自检。
-
-## 项目结构
+`R,t` 表示目标坐标系到 IR1 相机坐标系的变换：
 
 ```text
-.
-├── CMakeLists.txt
-├── README.md
-├── include/
-│   └── detect_2d/
-│       ├── app.hpp
-│       ├── detector.hpp
-│       ├── options.hpp
-│       ├── tracker.hpp
-│       └── types.hpp
-└── src/
-    ├── app.cpp
-    ├── detect_2d.cpp
-    ├── detection.cpp
-    ├── options.cpp
-    ├── pointcloud.cpp
-    ├── test1.cpp
-    └── tracker.cpp
+P_camera = R * P_object + t
 ```
 
-主要模块：
+## 目标点模型
 
-| 文件 | 作用 |
-| --- | --- |
-| `src/detect_2d.cpp` | 程序入口、异常处理 |
-| `src/app.cpp` | RealSense 数据流、连续帧跟踪、显示和输出 |
-| `src/detection.cpp` | 顶帽/黑帽滤波、连通域、点簇和图案匹配 |
-| `src/tracker.cpp` | 连续帧确认、丢失判断和坐标平滑 |
-| `src/options.cpp` | 命令行参数解析和校验 |
-| `include/detect_2d/types.hpp` | 检测配置和结果类型 |
+六边形对边距离为 43 mm，面中心到轴线的距离为：
+
+```text
+a = 21.5 mm
+```
+
+代码按以下面内坐标解析生成三维点，不依赖四舍五入后的手写小数。
+
+| 点 | A 面 `(r,s)` mm | B 面 `(r,s)` mm | C 面 `(r,s)` mm |
+|---|---:|---:|---:|
+| 1 | `(30, -7)` | `(30, 7)` | `(31, 0)` |
+| 2 | `(27, 7)` | `(25, -7)` | `(19, -8)` |
+| 3 | `(12, 8)` | `(11, 0)` | `(14, 8)` |
+| 4 | `(2, -8)` | `(-4, 8)` | `(-1, -8)` |
+| 5 | `(-16, 7)` | `(-20, -8)` | `(-17, 7)` |
+| 6 | `(-29, -1)` | `(-30, 2)` | `(-30, -2)` |
+
+其中 `r` 沿棱柱轴 `X`，`s` 沿面的宽度方向。三维点由下式生成：
+
+```text
+X = r
+Y = 21.5 sin(phi) + s cos(phi)
+Z = -21.5 cos(phi) + s sin(phi)
+```
+
+A/B/C 分别使用 `phi = 0°/+60°/-60°`。
 
 ## 依赖
 
-- CMake 3.16 或更高版本
-- 支持 C++17 的编译器
-- Intel RealSense SDK 2，即 `librealsense2`
-- OpenCV 4
+- CMake 3.16+
+- C++17
+- Intel RealSense SDK 2
+- OpenCV 4，包含 `calib3d` 和 `video`
 
-Ubuntu 上可使用 `pkg-config` 检查依赖：
+检查依赖：
 
 ```bash
 pkg-config --modversion realsense2
@@ -83,260 +73,201 @@ cmake -S . -B build
 cmake --build build -j2
 ```
 
-生成以下可执行文件：
+生成：
 
 ```text
-build/detect_3d
+build/detect_6d
+build/detect_3d      # detect_6d 的兼容名称
 build/test1
 build/pointcloud
 ```
 
 ## 运行
 
-### 亮斑模式
-
-当前贴纸实际表现为亮斑，默认使用该模式：
-
 ```bash
-./build/detect_3d --polarity bright --emitter off
+./build/detect_6d --emitter off --polarity bright
 ```
 
-`--emitter off` 是当前实测效果最好的运行方式。如果关闭投影器后没有足够的环境红外光，可以使用外置 850nm LED，或改为：
+当前反光贴纸的推荐配置是关闭 IR 发射器。光线不足时可以使用外置
+850 nm 光源，或尝试 `--emitter on` 并重新调整曝光。
+
+针对当前高亮反光点的实测推荐组合：
 
 ```bash
-./build/detect_3d --polarity bright --emitter on
+./build/detect_6d \
+  --emitter off \
+  --polarity bright \
+  --exposure 12000 \
+  --gain 32 \
+  --auto-exposure off \
+  --local-threshold 15 \
+  --min-peak 100 \
+  --min-area 25 \
+  --cluster-radius 45
 ```
 
-使用内置投影器时，D435i 的点阵可能增加背景亮点和误检。
-
-### 暗斑模式
-
-如果贴纸边缘表现为暗点：
+只运行算法、不创建 OpenCV 窗口：
 
 ```bash
-./build/detect_3d --polarity dark --emitter off
+./build/detect_6d --no-gui --emitter off --polarity bright
 ```
+
+无界面模式下仍会读取相机并输出全部位姿字段。程序始终丢弃排队旧帧，
+只处理当前最新的一帧，避免处理速度不足时延迟持续累积。
+
+窗口操作：
+
+- `q` 或 `Esc`：退出
+- 黄色小圆：候选反光点
+- 绿色圆和 `A1`～`C6`：PnP 内点及其对应目标点
+- 红/绿/蓝线：目标坐标系三轴
+- 顶部状态：可见面、匹配点、内点数和重投影误差
 
 ### 保存 IR1 图像
 
 ```bash
-./build/detect_3d --polarity bright --emitter off --dump-ir /tmp/ir1.png
+./build/detect_6d \
+  --dump-ir /tmp/ir1.png \
+  --emitter off
 ```
 
 ### 无相机自检
 
 ```bash
-./build/detect_3d --self-test
+./build/detect_6d --self-test
 ```
 
-成功时输出：
+自检覆盖：
+
+- 多面反光点检测
+- A/C 双面初始化和 6D PnP
+- 单面 IPPE 跟踪
+- 四元数归一化
+- 无效帧拒绝
+
+## 输出
+
+终端按周期输出一行 `key=value` 数据：
 
 ```text
-Self-test passed: detection, confirmation, loss and filtering
-```
-
-### 操作
-
-- 图像窗口中按 `q` 或 `Esc` 退出。
-- 绿色矩形表示已确认的标记点簇边界框。
-- 绿色十字表示平滑后的点簇中心。
-- 黄色小圆表示当前帧候选反光点。
-
-## 贴纸布局
-
-标准四点布局使用毫米作为相对单位：
-
-```text
-3 mm 主点: (0, 0)
-2 mm 点:   (25, 0)
-2 mm 点:   (12, 14)
-2 mm 点:   (0, 20)
-```
-
-示意图：
-
-```text
-●────────●
-      ●
-●
-```
-
-算法只比较六条点间距离的相对比例，因此整个图案可以等比缩放和旋转。
-
-3 mm 主点需要比 2 mm 编码点明显更大。默认要求最大连通域面积至少是次大点的 `1.8` 倍。
-
-## 检测流程
-
-```text
-启动 D435i IR1
-    ↓
-高斯模糊
-    ↓
-亮斑：顶帽滤波
-暗斑：黑帽滤波
-    ↓
-局部对比度和灰度阈值
-    ↓
-连通域分析
-    ↓
-面积、长宽比和填充率过滤
-    ↓
-按 50 像素距离聚为点簇
-    ↓
-枚举四点组合
-    ↓
-匹配标准四点距离比例
-    ↓
-计算置信度
-    ↓
-连续三帧确认
-    ↓
-输出中心、边界框和状态
-```
-
-### 黑帽滤波
-
-暗斑模式下使用：
-
-```text
-BlackHat = Closing(IR) - IR
-```
-
-该方法突出比局部背景更暗的小区域。
-
-### 顶帽滤波
-
-亮斑模式下使用：
-
-```text
-TopHat = IR - Opening(IR)
-```
-
-该方法突出比局部背景更亮的小区域。
-
-### 四点形状匹配
-
-对任意四点计算六条两两距离，按从大到小排序并除以最长距离：
-
-```text
-d1 / dmax, d2 / dmax, ..., d6 / dmax
-```
-
-这组比例不受整体缩放和旋转影响。候选比例与标准布局比例的平均误差必须小于 `pattern-tolerance`。
-
-### 连续帧跟踪
-
-- 默认连续 `3` 帧检测到同一位置附近的目标后才输出 `found=true`。
-- 相邻帧中心距离不能超过 `tracking_jump_limit`，默认为 `80` 像素。
-- 目标短暂丢失后保持状态，连续丢失 `5` 帧后输出 `found=false`。
-- 确认后的中心坐标使用 EMA 平滑。
-
-## 命令行参数
-
-| 参数 | 默认值 | 说明 |
-| --- | ---: | --- |
-| `--emitter on\|off` | `off` | 开启或关闭 D435i 红外投影器 |
-| `--polarity dark\|bright` | `bright` | 检测暗斑或亮斑 |
-| `--exposure VALUE` | 不修改 | 设置手动 IR 曝光并关闭自动曝光 |
-| `--gain VALUE` | 不修改 | 设置 IR 增益并关闭自动曝光 |
-| `--auto-exposure on\|off` | 不修改 | 开启或关闭自动 IR 曝光 |
-| `--local-threshold` | `8` | 顶帽/黑帽局部对比度阈值 |
-| `--min-peak` | `80` | 亮斑模式最小灰度值 |
-| `--max-dark-peak` | `215` | 暗斑模式最大灰度值 |
-| `--min-area` | `3` | 单个连通域最小面积 |
-| `--max-area` | `80` | 单个连通域最大面积 |
-| `--cluster-radius` | `50` | 点簇中相邻候选点的最大距离 |
-| `--min-blobs` | `4` | 匹配前点簇最少点数 |
-| `--max-blobs` | `10` | 匹配前点簇最多点数 |
-| `--pattern-tolerance` | `0.15` | 四点形状平均误差上限 |
-| `--min-confidence` | `0.75` | 最低匹配置信度 |
-| `--confirm-frames` | `3` | 确认目标所需连续帧数 |
-| `--lost-frames` | `20` | 取消目标所需连续丢失帧数 |
-| `--print-interval-ms` | `200` | 控制台输出周期 |
-
-查看完整帮助：
-
-```bash
-./build/detect_3d --help
-```
-
-## 输出格式
-
-控制台会在目标状态变化或达到输出周期时打印：
-
-```text
-timestamp_ms=... found=true bbox_x=399 bbox_y=284 bbox_w=25 bbox_h=40 \
-blob_count=4 confidence=0.78 \
-xyz_valid=true x_m=0.042 y_m=-0.031 z_m=0.486
+timestamp_ms=... pose_valid=true locked=true faces=AC matched=9 inliers=7 \
+clusters=7 detect_ms=4.8 pose_ms=0.3 total_ms=5.2 \
+reproj_rmse_px=1.01 max_reproj_px=1.95 \
+x_m=0.121 y_m=-0.014 z_m=0.446 \
+qx=0.109 qy=0.272 qz=-0.061 qw=0.954
 ```
 
 字段说明：
 
 | 字段 | 含义 |
-| --- | --- |
-| `timestamp_ms` | RealSense 帧时间戳 |
-| `found` | 连续帧确认后的目标状态 |
-| `bbox_x/y/w/h` | 四点边界框 |
-| `blob_count` | 参与匹配的候选点数量 |
-| `confidence` | 匹配置信度 |
-| `xyz_valid` | 当前帧是否获得有效三维位置 |
-| `x_m` | 相机坐标系 X，向右为正，单位米 |
-| `y_m` | 相机坐标系 Y，向下为正，单位米 |
-| `z_m` | 相机坐标系 Z，向前为正，单位米 |
+|---|---|
+| `pose_valid` | 当前帧是否得到有效 6D 位姿 |
+| `locked` | 是否已完成初始化并处于跟踪状态 |
+| `detect_ms` | 反光点检测和聚类耗时 |
+| `pose_ms` | 6D 关联、PnP 和跟踪耗时 |
+| `total_ms` | 当前帧检测、位姿、绘制和窗口处理总耗时 |
+| `faces` | 当前内点来自哪些面，例如 `AC` |
+| `matched` | 当前关联的 2D-3D 点数量 |
+| `inliers` | PnP 内点数量 |
+| `reproj_rmse_px` | 内点平均重投影 RMS |
+| `x_m/y_m/z_m` | 棱柱几何中心在 IR1 坐标系中的位置 |
+| `qx/qy/qz/qw` | 目标到 IR1 的四元数，规范化且 `qw>=0` |
 
-边界框使用 `Infrared 1` 原始像素坐标。二维中心仍保留在程序内部用于跟踪和深度反投影，但不输出到终端或图像标签。
+`pose_valid=false` 时仍会输出最后一帧位姿用于调试，但该 XYZ/四元数
+不代表当前帧有效测量。
 
-三维位置只包含平移坐标 XYZ，不包含目标旋转姿态。深度无效或目标尚未确认时，`xyz_valid=false`，XYZ 输出为 `0.000`。当前 D435i 的 IR1 与 Depth 内参和外参一致，可以直接在同一像素坐标下采样深度。
+## 检测和位姿流程
 
-## 参数调优
-
-### 真实目标漏检
-
-依次尝试：
-
-```bash
-./build/detect_3d \
-  --polarity bright \
-  --emitter off \
-  --local-threshold 5 \
-  --min-peak 60
+```text
+IR1 1280x720@30
+    ↓
+GaussianBlur + TopHat
+    ↓
+连通域、面积、形状和对比度过滤
+    ↓
+自适应点聚类和最多 18 个候选点
+    ↓
+A/B/C 三面 6/5/4 点模板假设
+    ↓
+距离签名 + 单应重投影验证
+    ↓
+单面候选位姿反投影，收集其他面的点
+    ↓
+多面 solvePnPRansac + LM
+    ↓
+2D Kalman 逐点预测和一对一关联
+    ↓
+双面/三面 RANSAC，单面 IPPE
+    ↓
+XYZ + 四元数
 ```
 
-如果四点被拆成多个簇，可增大聚类半径：
+### 初始化和跟踪策略
+
+- 初始化至少需要两个面的证据。
+- 主面通常需要 5～6 个点，第二面可以只有 1～4 个点。
+- 最终 PnP 至少需要 7 个内点，并且必须来自至少两个面。
+- 初始化位姿需要连续两帧互相一致后才会锁定。
+- 锁定后优先用上一帧位姿和逐点 Kalman 预测关联反光点。
+- 两面及以上使用 `SOLVEPNP_EPNP` RANSAC；仅单面时使用
+  `SOLVEPNP_IPPE`，并排除相机后方解，再按上一帧连续性选解。
+- LM 精化后要求平均重投影不超过 2 px、最大误差不超过 4 px。
+- 当前帧失败时输出 `pose_valid=false`；连续丢失 5 帧后清除锁定。
+
+## 命令行参数
+
+| 参数 | 默认值 | 说明 |
+|---|---:|---|
+| `--emitter on\|off` | `off` | D435i IR 发射器 |
+| `--polarity dark\|bright` | `bright` | 反光点的亮/暗极性 |
+| `--exposure VALUE` | 不修改 | 手动 IR 曝光 |
+| `--gain VALUE` | 不修改 | IR 增益 |
+| `--auto-exposure on\|off` | 不修改 | IR 自动曝光 |
+| `--local-threshold` | `15` | TopHat/BlackHat 对比度阈值 |
+| `--min-peak` | `100` | 亮斑最低灰度 |
+| `--max-dark-peak` | `215` | 暗斑最高灰度 |
+| `--min-area` | `25` | 1280×720 下最小连通域面积 |
+| `--max-area` | `200` | 1280×720 下最大连通域面积 |
+| `--cluster-radius` | `45` | 1280×720 下候选点聚类距离 |
+| `--min-blobs` | `4` | 最小候选点数 |
+| `--max-blobs` | `18` | 每个点簇参与初始化的最大点数 |
+| `--pattern-tolerance` | `0.10` | 面模板距离签名容差 |
+| `--pose-reproj-error` | `2.0` | PnP 内点阈值，单位像素 |
+| `--pose-tracking-gate-px` | `8.0` | 跟踪关联门限 |
+| `--pose-smoothing-alpha` | `0.35` | 平移 EMA 和四元数 SLERP 系数 |
+| `--confirm-frames` | `2` | 初始位姿连续确认帧数 |
+| `--lost-frames` | `5` | 清除锁定状态所需丢失帧数 |
+| `--print-interval-ms` | `200` | 终端输出周期 |
+| `--no-gui` | 关闭 | 不创建窗口，仅终端运行 |
+| `--dump-ir PATH` | 空 | 保存一帧 IR 后退出 |
+| `--self-test` | 关闭 | 无相机自检 |
+
+查看完整帮助：
 
 ```bash
---cluster-radius 55
+./build/detect_6d --help
 ```
 
-### 背景误检较多
+## 调整建议
 
-依次尝试：
+- 如果点数量明显不足，优先将曝光调整到贴纸高亮但不大面积饱和。
+- 如果背景误检严重，提高 `--min-peak`、`--min-area` 或
+  `--local-threshold`。
+- 如果目标附近点没有进入同一个点簇，可适当增大
+  `--cluster-radius`；如果不同物体被粘连，则降低该值。
+- 快速运动时仍丢点，可以提高 `--pose-tracking-gate-px`，但过大会
+  增加相邻点误关联风险。
+- 姿态抖动明显时可降低 `--pose-smoothing-alpha`；需要更低延迟时可
+  提高到接近 `1`。
 
-```bash
---min-confidence 0.55
---pattern-tolerance 0.12
-```
+## 算法参考
 
-暗斑模式还可以降低最大灰度值：
+遮挡优先假设、候选互斥、逐点运动预测和四元数平滑部分参考了：
 
-```bash
---polarity dark --max-dark-peak 205
-```
+- `stytim/RealSense-ToolTracker`，MIT License
+- `andreaskeller96/HoloLens2-IRTracking`，MIT License
+- A. Martin-Gomez et al., “STTAR: Surgical Tool Tracking using
+  Off-the-Shelf Augmented Reality Head-Mounted Displays”
 
-### 目标中心抖动
-
-增加连续确认帧数并减小平滑系数：
-
-```bash
---confirm-frames 5 --lost-frames 8
-```
-
-
-## 注意事项
-
-- 2 mm 和 3 mm 贴纸尺寸较小，建议距离保持在 `0.5 m` 以内。
-- 白色表面过曝时，反光贴可能表现为暗点，应改用 `--polarity dark`。
-- 暗色表面中的反光贴通常表现为亮点，应使用 `--polarity bright`。
-- 四点必须保持固定的非对称布局。
-- 输出边界框只包围贴纸点簇，不包围完整物体。
-- 使用外置红外照明时，请避免直射眼睛，并使用符合安全要求的 LED 光源。
+当前实现针对六棱柱多面反光贴纸和 2D PnP 重新实现，没有引入其球形
+标记和逐点深度依赖。
