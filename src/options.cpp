@@ -48,11 +48,20 @@ void validateConfig(const DetectionConfig& config)
     if (config.min_peak < 0 || config.min_peak > 255) {
         throw std::invalid_argument("--min-peak must be in [0, 255]");
     }
+    if (config.rescue_min_peak < 0 ||
+        config.rescue_min_peak > config.min_peak) {
+        throw std::invalid_argument(
+            "--rescue-min-peak must be in [0, --min-peak]");
+    }
     if (config.max_dark_peak < 0 || config.max_dark_peak > 255) {
         throw std::invalid_argument("--max-dark-peak must be in [0, 255]");
     }
     if (config.min_area < 1 || config.max_area < config.min_area) {
         throw std::invalid_argument("--min-area/--max-area are invalid");
+    }
+    if (config.rescue_max_area < config.max_area) {
+        throw std::invalid_argument(
+            "--rescue-max-area must be at least --max-area");
     }
     if (config.cluster_radius <= 0.0) {
         throw std::invalid_argument("--cluster-radius must be positive");
@@ -141,9 +150,11 @@ void printUsage(const char* program)
         << "  --auto-exposure on|off    开启或关闭红外自动曝光\n"
         << "  --local-threshold VALUE   顶帽/黑帽局部对比度阈值(默认:15)\n"
         << "  --min-peak VALUE          亮斑模式最小灰度值(默认:100)\n"
+        << "  --rescue-min-peak VALUE   目标附近暗斑补点阈值(默认:80)\n"
         << "  --max-dark-peak VALUE     暗斑模式最大灰度值(默认:215)\n"
         << "  --min-area VALUE          1280x720 下连通域最小面积(默认:25)\n"
         << "  --max-area VALUE          1280x720 下连通域最大面积(默认:200)\n"
+        << "  --rescue-max-area VALUE   目标附近补点最大面积(默认:600)\n"
         << "  --cluster-radius VALUE    1280x720 下候选点聚类距离(默认:45)\n"
         << "  --min-blobs VALUE         点簇最少点数(默认:4)\n"
         << "  --max-blobs VALUE         点簇最多点数(默认:18)\n"
@@ -227,6 +238,9 @@ AppOptions parseArgs(int argc, char** argv)
         } else if (argument == "--min-peak") {
             options.detection.min_peak =
                 parseInt(argument, requireValue(argument));
+        } else if (argument == "--rescue-min-peak") {
+            options.detection.rescue_min_peak =
+                parseInt(argument, requireValue(argument));
         } else if (argument == "--max-dark-peak") {
             options.detection.max_dark_peak =
                 parseInt(argument, requireValue(argument));
@@ -235,6 +249,9 @@ AppOptions parseArgs(int argc, char** argv)
                 parseInt(argument, requireValue(argument));
         } else if (argument == "--max-area") {
             options.detection.max_area =
+                parseInt(argument, requireValue(argument));
+        } else if (argument == "--rescue-max-area") {
+            options.detection.rescue_max_area =
                 parseInt(argument, requireValue(argument));
         } else if (argument == "--cluster-radius") {
             options.detection.cluster_radius =

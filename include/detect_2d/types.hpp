@@ -22,9 +22,11 @@ struct DetectionConfig {
     MarkerPolarity polarity = MarkerPolarity::Bright;
     double local_threshold = 15.0;
     int min_peak = 100;
+    int rescue_min_peak = 80;
     int max_dark_peak = 215;
     int min_area = 25;
     int max_area = 200;
+    int rescue_max_area = 600;
     double cluster_radius = 45.0;
     int min_blobs = 4;
     int max_blobs = 18;

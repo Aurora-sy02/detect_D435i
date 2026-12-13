@@ -225,9 +225,11 @@ XYZ + 四元数
 | `--auto-exposure on\|off` | 不修改 | IR 自动曝光 |
 | `--local-threshold` | `15` | TopHat/BlackHat 对比度阈值 |
 | `--min-peak` | `100` | 亮斑最低灰度 |
+| `--rescue-min-peak` | `80` | 高置信目标附近补点时的低灰度阈值 |
 | `--max-dark-peak` | `215` | 暗斑最高灰度 |
 | `--min-area` | `25` | 1280×720 下最小连通域面积 |
 | `--max-area` | `200` | 1280×720 下最大连通域面积 |
+| `--rescue-max-area` | `600` | 目标附近散焦/低反射点允许的最大面积 |
 | `--cluster-radius` | `45` | 1280×720 下候选点聚类距离 |
 | `--min-blobs` | `4` | 最小候选点数 |
 | `--max-blobs` | `18` | 每个点簇参与初始化的最大点数 |

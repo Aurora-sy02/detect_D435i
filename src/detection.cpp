@@ -60,7 +60,8 @@ private:
 
 std::vector<ImageBlob> extractBlobCandidates(
     const cv::Mat& ir_image,
-    const DetectionConfig& config)
+    const DetectionConfig& config,
+    int reference_width)
 {
     if (ir_image.empty() || ir_image.type() != CV_8UC1) {
         throw std::invalid_argument("IR detector expects a non-empty CV_8UC1 image");
@@ -75,7 +76,9 @@ std::vector<ImageBlob> extractBlobCandidates(
 
     const bool detect_dark = config.polarity == MarkerPolarity::Dark;
     const double resolution_scale =
-        static_cast<double>(ir_image.cols) / 1280.0;
+        static_cast<double>(
+            reference_width > 0 ? reference_width : ir_image.cols) /
+        1280.0;
     const int effective_min_area = std::max(
         1,
         static_cast<int>(std::lround(
@@ -245,7 +248,7 @@ std::vector<MarkerCluster> detectMarkerClusters(
     const DetectionConfig& config)
 {
     const std::vector<ImageBlob> candidates =
-        extractBlobCandidates(ir_image, config);
+        extractBlobCandidates(ir_image, config, ir_image.cols);
     std::vector<MarkerCluster> results;
 
     if (candidates.size() < static_cast<std::size_t>(config.min_blobs)) {
@@ -315,6 +318,68 @@ std::vector<MarkerCluster> detectMarkerClusters(
             }
             return lhs.confidence > rhs.confidence;
         });
+
+    if (!results.empty() &&
+        results.front().blobs.size() >= 6 &&
+        config.rescue_min_peak < config.min_peak &&
+        config.rescue_max_area > config.max_area) {
+        const int margin = std::max(
+            20,
+            static_cast<int>(std::lround(1.5 * radius)));
+        cv::Rect roi(
+            results.front().bbox.x - margin,
+            results.front().bbox.y - margin,
+            results.front().bbox.width + 2 * margin,
+            results.front().bbox.height + 2 * margin);
+        roi &= cv::Rect(0, 0, ir_image.cols, ir_image.rows);
+
+        if (roi.width > 0 && roi.height > 0) {
+            DetectionConfig rescue_config = config;
+            rescue_config.min_peak = config.rescue_min_peak;
+            rescue_config.max_area = config.rescue_max_area;
+            std::vector<ImageBlob> rescue =
+                extractBlobCandidates(
+                    ir_image(roi),
+                    rescue_config,
+                    ir_image.cols);
+
+            std::vector<ImageBlob> merged = results.front().blobs;
+            for (ImageBlob blob : rescue) {
+                blob.center += cv::Point2f(
+                    static_cast<float>(roi.x),
+                    static_cast<float>(roi.y));
+                const bool duplicate = std::any_of(
+                    merged.begin(),
+                    merged.end(),
+                    [&](const ImageBlob& existing) {
+                        return squaredDistance(
+                                   existing.center,
+                                   blob.center) <= 2.0 * 2.0;
+                    });
+                if (!duplicate) {
+                    merged.push_back(blob);
+                }
+            }
+
+            std::stable_sort(
+                merged.begin() + static_cast<std::ptrdiff_t>(
+                                     results.front().blobs.size()),
+                merged.end(),
+                [](const ImageBlob& lhs, const ImageBlob& rhs) {
+                    return lhs.quality > rhs.quality;
+                });
+            if (merged.size() >
+                static_cast<std::size_t>(config.max_blobs)) {
+                merged.resize(
+                    static_cast<std::size_t>(config.max_blobs));
+            }
+
+            std::vector<std::size_t> indices(merged.size());
+            std::iota(indices.begin(), indices.end(), 0);
+            results.front() =
+                makeCluster(merged, indices, ir_image.size());
+        }
+    }
 
     return results;
 }
