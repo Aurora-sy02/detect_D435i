@@ -1,9 +1,9 @@
 #include "detect_2d/app.hpp"
 
-#include "detect_2d/detector.hpp"
-#include "detect_2d/pose.hpp"
+#include "detect_2d/aruco_pose.hpp"
 
 #include <librealsense2/rs.hpp>
+#include <opencv2/aruco.hpp>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -34,16 +34,10 @@ IrProfileChoice selectInfraredProfile(
     const rs2::device& device,
     const AppOptions& options)
 {
-    const std::array<IrProfileChoice, 5> preferred{{
-        {848, 480, 60},
-        {1280, 720, 30},
-        {848, 480, 30},
-        {640, 360, 60},
-        {640, 360, 90}}};
-
     std::vector<IrProfileChoice> available;
     for (const rs2::sensor& sensor : device.query_sensors()) {
-        for (const rs2::stream_profile& stream : sensor.get_stream_profiles()) {
+        for (const rs2::stream_profile& stream :
+             sensor.get_stream_profiles()) {
             if (stream.stream_type() != RS2_STREAM_INFRARED ||
                 stream.stream_index() != 1 ||
                 stream.format() != RS2_FORMAT_Y8) {
@@ -52,52 +46,28 @@ IrProfileChoice selectInfraredProfile(
             const rs2::video_stream_profile video =
                 stream.as<rs2::video_stream_profile>();
             available.push_back(
-                IrProfileChoice{
-                    video.width(),
-                    video.height(),
-                    video.fps()});
+                {video.width(), video.height(), video.fps()});
         }
     }
 
-    if (options.ir_width > 0) {
-        const auto match = std::find_if(
-            available.begin(),
-            available.end(),
-            [&](const IrProfileChoice& choice) {
-                return choice.width == options.ir_width &&
-                       choice.height == options.ir_height &&
-                       choice.fps == options.ir_fps;
-            });
-        if (match == available.end()) {
-            std::string requested =
-                std::to_string(options.ir_width) + "x" +
-                std::to_string(options.ir_height) + "@" +
-                std::to_string(options.ir_fps);
-            throw std::runtime_error(
-                "Requested IR1 profile is unavailable: " + requested);
-        }
+    const auto match = std::find_if(
+        available.begin(),
+        available.end(),
+        [&](const IrProfileChoice& choice) {
+            return choice.width == options.ir_width &&
+                   choice.height == options.ir_height &&
+                   choice.fps == options.ir_fps;
+        });
+    if (match != available.end()) {
         return *match;
     }
 
-    for (const IrProfileChoice& requested : preferred) {
-        const auto match = std::find_if(
-            available.begin(),
-            available.end(),
-            [&](const IrProfileChoice& choice) {
-                return choice.width == requested.width &&
-                       choice.height == requested.height &&
-                       choice.fps == requested.fps;
-            });
-        if (match != available.end()) {
-            return *match;
-        }
-    }
-
-    if (!available.empty()) {
-        return available.front();
-    }
+    std::string requested =
+        std::to_string(options.ir_width) + "x" +
+        std::to_string(options.ir_height) + "@" +
+        std::to_string(options.ir_fps);
     throw std::runtime_error(
-        "No Infrared 1 Y8 stream profile is available on the connected device");
+        "Requested IR1 profile is unavailable: " + requested);
 }
 
 cv::Matx33d cameraMatrixFromIntrinsics(const rs2_intrinsics& intrinsics)
@@ -125,7 +95,6 @@ cv::Mat distortionFromIntrinsics(const rs2_intrinsics& intrinsics)
             "Unsupported IR distortion model: " +
             std::to_string(static_cast<int>(intrinsics.model)));
     }
-
     cv::Mat distortion(1, 5, CV_64F);
     for (int index = 0; index < 5; ++index) {
         distortion.at<double>(index) = intrinsics.coeffs[index];
@@ -135,12 +104,11 @@ cv::Mat distortionFromIntrinsics(const rs2_intrinsics& intrinsics)
 
 void configureEmitter(const rs2::pipeline_profile& profile, bool enabled)
 {
-    const rs2::device device = profile.get_device();
-    for (const rs2::sensor& sensor : device.query_sensors()) {
+    for (const rs2::sensor& sensor :
+         profile.get_device().query_sensors()) {
         if (!sensor.supports(RS2_OPTION_EMITTER_ENABLED)) {
             continue;
         }
-
         const bool current =
             sensor.get_option(RS2_OPTION_EMITTER_ENABLED) >= 0.5F;
         if (current != enabled) {
@@ -214,119 +182,150 @@ std::string faceMaskString(std::uint8_t mask)
     return result.empty() ? "-" : result;
 }
 
+void drawAxes(
+    cv::Mat& display,
+    const PoseEstimate& pose,
+    const cv::Matx33d& camera_matrix,
+    const cv::Mat& distortion)
+{
+    if (!pose.valid) {
+        return;
+    }
+    const double axis_length = 0.04;
+    const std::vector<cv::Point3d> axes{
+        {0.0, 0.0, 0.0},
+        {axis_length, 0.0, 0.0},
+        {0.0, axis_length, 0.0},
+        {0.0, 0.0, axis_length}};
+    cv::Mat camera_matrix_mat;
+    cv::Mat(camera_matrix).copyTo(camera_matrix_mat);
+    cv::Mat rvec(3, 1, CV_64F);
+    cv::Mat tvec(3, 1, CV_64F);
+    for (int index = 0; index < 3; ++index) {
+        rvec.at<double>(index) = pose.rvec[index];
+        tvec.at<double>(index) = pose.tvec[index];
+    }
+    std::vector<cv::Point2d> projected;
+    cv::projectPoints(
+        axes,
+        rvec,
+        tvec,
+        camera_matrix_mat,
+        distortion,
+        projected);
+    if (projected.size() != 4) {
+        return;
+    }
+    const cv::Point origin(
+        cvRound(projected[0].x),
+        cvRound(projected[0].y));
+    cv::line(
+        display,
+        origin,
+        cv::Point(
+            cvRound(projected[1].x),
+            cvRound(projected[1].y)),
+        cv::Scalar(0, 0, 255),
+        2,
+        cv::LINE_AA);
+    cv::line(
+        display,
+        origin,
+        cv::Point(
+            cvRound(projected[2].x),
+            cvRound(projected[2].y)),
+        cv::Scalar(0, 255, 0),
+        2,
+        cv::LINE_AA);
+    cv::line(
+        display,
+        origin,
+        cv::Point(
+            cvRound(projected[3].x),
+            cvRound(projected[3].y)),
+        cv::Scalar(255, 0, 0),
+        2,
+        cv::LINE_AA);
+}
+
 void drawResult(
     cv::Mat& display,
-    const std::vector<MarkerCluster>& clusters,
+    const ArucoObservation& observation,
     const PoseEstimate& pose,
     const cv::Matx33d& camera_matrix,
     const cv::Mat& distortion,
-    bool emitter_enabled,
-    MarkerPolarity polarity)
+    bool emitter_enabled)
 {
-    for (const MarkerCluster& cluster : clusters) {
-        for (const ImageBlob& blob : cluster.blobs) {
-            cv::circle(
-                display,
-                cv::Point(
-                    cvRound(blob.center.x),
-                    cvRound(blob.center.y)),
-                4,
-                cv::Scalar(0, 220, 255),
-                1,
-                cv::LINE_AA);
-        }
-    }
-
-    for (const MarkerMatch& match : pose.matches) {
+    for (const ArucoTagObservation& tag : observation.tags) {
+        const bool inlier = std::any_of(
+            pose.matches.begin(),
+            pose.matches.end(),
+            [&](const ArucoCornerMatch& match) {
+                return match.tag_id == tag.id && match.inlier;
+            });
         const cv::Scalar color =
-            match.inlier ? cv::Scalar(0, 255, 0)
-                         : cv::Scalar(0, 0, 255);
-        const cv::Point point(
-            cvRound(match.image.x),
-            cvRound(match.image.y));
-        cv::circle(display, point, 5, color, 1, cv::LINE_AA);
+            inlier ? cv::Scalar(0, 255, 0)
+                   : cv::Scalar(0, 200, 255);
+        std::vector<cv::Point> corners;
+        corners.reserve(4);
+        cv::Point2f center{0.0F, 0.0F};
+        for (const cv::Point2f& corner : tag.corners) {
+            corners.emplace_back(cvRound(corner.x), cvRound(corner.y));
+            center += corner;
+        }
+        center *= 0.25F;
+        cv::polylines(
+            display,
+            corners,
+            true,
+            color,
+            1,
+            cv::LINE_AA);
         cv::putText(
             display,
-            std::string(faceName(match.face)) +
-                std::to_string(match.point_id),
-            point + cv::Point(6, -5),
+            "ID " + std::to_string(tag.id) +
+                " (" + faceName(tag.face) + ")",
+            cv::Point(cvRound(center.x) + 5, cvRound(center.y) - 5),
             cv::FONT_HERSHEY_SIMPLEX,
-            0.38,
+            0.45,
             color,
             1,
             cv::LINE_AA);
     }
 
-    if (pose.valid) {
-        const double axis_length = 0.04;
-        const std::vector<cv::Point3d> axes{
-            {0.0, 0.0, 0.0},
-            {axis_length, 0.0, 0.0},
-            {0.0, axis_length, 0.0},
-            {0.0, 0.0, axis_length}};
-        cv::Mat camera_matrix_mat;
-        cv::Mat(camera_matrix).copyTo(camera_matrix_mat);
-        cv::Mat rvec(3, 1, CV_64F);
-        cv::Mat tvec(3, 1, CV_64F);
-        for (int index = 0; index < 3; ++index) {
-            rvec.at<double>(index) = pose.rvec[index];
-            tvec.at<double>(index) = pose.tvec[index];
-        }
-
-        std::vector<cv::Point2d> projected;
-        cv::projectPoints(
-            axes,
-            rvec,
-            tvec,
-            camera_matrix_mat,
-            distortion,
-            projected);
-        if (projected.size() == 4) {
-            const cv::Point origin(
-                cvRound(projected[0].x),
-                cvRound(projected[0].y));
-            cv::line(
-                display,
-                origin,
-                cv::Point(
-                    cvRound(projected[1].x),
-                    cvRound(projected[1].y)),
-                cv::Scalar(0, 0, 255),
-                2,
-                cv::LINE_AA);
-            cv::line(
-                display,
-                origin,
-                cv::Point(
-                    cvRound(projected[2].x),
-                    cvRound(projected[2].y)),
-                cv::Scalar(0, 255, 0),
-                2,
-                cv::LINE_AA);
-            cv::line(
-                display,
-                origin,
-                cv::Point(
-                    cvRound(projected[3].x),
-                    cvRound(projected[3].y)),
-                cv::Scalar(255, 0, 0),
-                2,
-                cv::LINE_AA);
-        }
+    for (const ArucoCornerMatch& match : pose.matches) {
+        const cv::Scalar color =
+            match.inlier ? cv::Scalar(0, 255, 0)
+                         : cv::Scalar(0, 0, 255);
+        cv::circle(
+            display,
+            cv::Point(cvRound(match.image.x), cvRound(match.image.y)),
+            4,
+            color,
+            1,
+            cv::LINE_AA);
     }
 
-    const std::string state = pose.valid
-        ? cv::format(
-              "VALID faces=%s matched=%d inliers=%d rmse=%.2fpx",
-              faceMaskString(pose.face_mask).c_str(),
-              pose.matched_count,
-              pose.inlier_count,
-              pose.reproj_rmse_px)
-        : (clusters.empty()
-               ? "NO TARGET"
-               : (pose.locked
-                      ? "POSE LOST"
-                      : "INITIALIZING: need two faces"));
+    drawAxes(display, pose, camera_matrix, distortion);
+
+    std::string state;
+    if (pose.valid) {
+        state = cv::format(
+            "VALID tags=%d faces=%s matched=%d inliers=%d rmse=%.2fpx",
+            pose.tag_count,
+            faceMaskString(pose.face_mask).c_str(),
+            pose.matched_count,
+            pose.inlier_count,
+            pose.reproj_rmse_px);
+    } else if (!observation.detected_this_frame) {
+        state = "NO ARUCO TAGS";
+    } else if (!pose.locked && pose.tag_count < 2) {
+        state = "INITIALIZING: show ID0(A) and ID2(C)";
+    } else if (pose.locked) {
+        state = "TRACKING LOST";
+    } else {
+        state = "CONFIRMING ARUCO POSE";
+    }
     cv::putText(
         display,
         state,
@@ -335,36 +334,24 @@ void drawResult(
         0.62,
         pose.valid ? cv::Scalar(0, 255, 0)
                    : cv::Scalar(0, 165, 255),
-        2,
+        1,
         cv::LINE_AA);
 
     if (pose.valid) {
-        const std::string xyz = cv::format(
-            "XYZ %.4f %.4f %.4f m",
-            pose.tvec[0],
-            pose.tvec[1],
-            pose.tvec[2]);
-        const std::string quat = cv::format(
-            "Q %.4f %.4f %.4f %.4f",
-            pose.quaternion[0],
-            pose.quaternion[1],
-            pose.quaternion[2],
-            pose.quaternion[3]);
         cv::putText(
             display,
-            xyz,
+            cv::format(
+                "XYZ %.4f %.4f %.4f m  Q %.4f %.4f %.4f %.4f",
+                pose.tvec[0],
+                pose.tvec[1],
+                pose.tvec[2],
+                pose.quaternion[0],
+                pose.quaternion[1],
+                pose.quaternion[2],
+                pose.quaternion[3]),
             cv::Point(12, 54),
             cv::FONT_HERSHEY_SIMPLEX,
-            0.55,
-            cv::Scalar(0, 255, 0),
-            1,
-            cv::LINE_AA);
-        cv::putText(
-            display,
-            quat,
-            cv::Point(12, 78),
-            cv::FONT_HERSHEY_SIMPLEX,
-            0.55,
+            0.5,
             cv::Scalar(0, 255, 0),
             1,
             cv::LINE_AA);
@@ -372,10 +359,8 @@ void drawResult(
 
     cv::putText(
         display,
-        std::string("IR emitter: ") +
-            (emitter_enabled ? "on" : "off") +
-            " | markers: " +
-            (polarity == MarkerPolarity::Dark ? "dark" : "bright"),
+        std::string("ArUco DICT_4X4_50 7.5 mm | IR emitter: ") +
+            (emitter_enabled ? "on" : "off"),
         cv::Point(12, display.rows - 12),
         cv::FONT_HERSHEY_SIMPLEX,
         0.5,
@@ -386,8 +371,8 @@ void drawResult(
 
 void printPose(
     double timestamp_ms,
+    const ArucoObservation& observation,
     const PoseEstimate& pose,
-    std::size_t cluster_count,
     double detect_ms,
     double pose_ms,
     double total_ms,
@@ -396,13 +381,28 @@ void printPose(
     std::cout
         << std::fixed << std::setprecision(6)
         << "timestamp_ms=" << timestamp_ms
-        << " clusters=" << cluster_count
         << " detect_ms=" << detect_ms
         << " pose_ms=" << pose_ms
         << " total_ms=" << total_ms
         << " fps=" << fps
         << " pose_valid=" << (pose.valid ? "true" : "false")
         << " locked=" << (pose.locked ? "true" : "false")
+        << " tags=" << pose.tag_count
+        << " ids=";
+    if (observation.visible_ids.empty()) {
+        std::cout << '-';
+    } else {
+        for (std::size_t index = 0;
+             index < observation.visible_ids.size();
+             ++index) {
+            if (index > 0) {
+                std::cout << ',';
+            }
+            std::cout << observation.visible_ids[index];
+        }
+    }
+    std::cout
+        << " inverted=" << (observation.inverted ? "true" : "false")
         << " faces=" << faceMaskString(pose.face_mask)
         << " matched=" << pose.matched_count
         << " inliers=" << pose.inlier_count
@@ -418,26 +418,40 @@ void printPose(
         << std::endl;
 }
 
-cv::Mat renderSyntheticMarkers(
-    const std::vector<TargetFace>& faces,
+cv::Mat makeSyntheticArucoDetectionImage(bool invert_image)
+{
+    cv::Mat image(720, 1280, CV_8UC1, cv::Scalar(235));
+    cv::Mat noise(image.size(), CV_8UC1);
+    cv::RNG random(0xA7C0);
+    random.fill(noise, cv::RNG::UNIFORM, 0, 8);
+    cv::subtract(image, noise, image);
+
+    cv::Ptr<cv::aruco::Dictionary> dictionary =
+        cv::aruco::getPredefinedDictionary(
+            cv::aruco::DICT_4X4_50);
+    constexpr int kMarkerPixels = 200;
+    cv::Mat tag_a;
+    cv::Mat tag_c;
+    cv::aruco::drawMarker(dictionary, kArucoIdA, kMarkerPixels, tag_a);
+    cv::aruco::drawMarker(dictionary, kArucoIdC, kMarkerPixels, tag_c);
+    tag_a.copyTo(image(cv::Rect(100, 100, kMarkerPixels, kMarkerPixels)));
+    tag_c.copyTo(image(cv::Rect(400, 100, kMarkerPixels, kMarkerPixels)));
+
+    if (invert_image) {
+        cv::bitwise_not(image, image);
+    }
+    return image;
+}
+
+ArucoObservation makeProjectedObservation(
     const cv::Matx33d& camera_matrix,
     const cv::Mat& distortion,
     const cv::Vec3d& rvec_value,
-    const cv::Vec3d& tvec_value)
+    const cv::Vec3d& tvec_value,
+    const std::vector<TargetFace>& faces)
 {
-    cv::Mat image(720, 1280, CV_8UC1, cv::Scalar(0));
-    cv::Mat noise(image.size(), CV_8UC1);
-    cv::RNG random(0x51A7);
-    random.fill(noise, cv::RNG::UNIFORM, 0, 14);
-    cv::add(image, noise, image);
-
-    std::vector<cv::Point3d> object_points;
-    for (const TargetModelPoint& point : targetModel()) {
-        if (std::find(faces.begin(), faces.end(), point.face) != faces.end()) {
-            object_points.push_back(point.object_m);
-        }
-    }
-
+    ArucoObservation observation;
+    observation.detected_this_frame = true;
     cv::Mat camera_matrix_mat;
     cv::Mat(camera_matrix).copyTo(camera_matrix_mat);
     cv::Mat rvec(3, 1, CV_64F);
@@ -446,58 +460,34 @@ cv::Mat renderSyntheticMarkers(
         rvec.at<double>(index) = rvec_value[index];
         tvec.at<double>(index) = tvec_value[index];
     }
-
-    std::vector<cv::Point2d> projected;
-    cv::projectPoints(
-        object_points,
-        rvec,
-        tvec,
-        camera_matrix_mat,
-        distortion,
-        projected);
-    for (const cv::Point2d& point : projected) {
-        cv::circle(
-            image,
-            cv::Point(cvRound(point.x), cvRound(point.y)),
-            3,
-            cv::Scalar(255),
-            cv::FILLED,
-            cv::LINE_AA);
+    for (const TargetFace face : faces) {
+        const std::array<cv::Point3d, 4> object =
+            arucoMarkerObjectCorners(face);
+        std::vector<cv::Point3d> object_vector(
+            object.begin(),
+            object.end());
+        std::vector<cv::Point2d> projected;
+        cv::projectPoints(
+            object_vector,
+            rvec,
+            tvec,
+            camera_matrix_mat,
+            distortion,
+            projected);
+        ArucoTagObservation tag;
+        tag.id = face == TargetFace::A ? kArucoIdA : kArucoIdC;
+        tag.face = face;
+        for (int index = 0; index < 4; ++index) {
+            tag.corners[static_cast<std::size_t>(index)] =
+                cv::Point2f(
+                    static_cast<float>(
+                        projected[static_cast<std::size_t>(index)].x),
+                    static_cast<float>(
+                        projected[static_cast<std::size_t>(index)].y));
+        }
+        observation.tags.push_back(tag);
     }
-
-    const std::array<cv::Point, 5> distractors{{
-        {80, 80},
-        {1190, 90},
-        {100, 630},
-        {1180, 620},
-        {640, 650}}};
-    for (const cv::Point& point : distractors) {
-        cv::circle(
-            image,
-            point,
-            3,
-            cv::Scalar(255),
-            cv::FILLED,
-            cv::LINE_AA);
-    }
-    return image;
-}
-
-cv::Mat makeSyntheticFrame(
-    const std::vector<TargetFace>& faces,
-    const cv::Matx33d& camera_matrix,
-    const cv::Mat& distortion,
-    cv::Vec3d& expected_rvec,
-    cv::Vec3d& expected_tvec)
-{
-    expected_rvec = cv::Vec3d(0.08, -0.10, 0.04);
-    expected_tvec = cv::Vec3d(0.01, -0.005, 0.42);
-    return renderSyntheticMarkers(
-        faces,
-        camera_matrix,
-        distortion,
-        expected_rvec,
-        expected_tvec);
+    return observation;
 }
 
 } // namespace
@@ -509,173 +499,145 @@ int runSelfTest()
         0.0, 636.994384765625, 359.692932128906,
         0.0, 0.0, 1.0);
     const cv::Mat distortion = cv::Mat::zeros(1, 5, CV_64F);
+    const cv::Vec3d expected_rvec(0.08, -0.10, 0.04);
+    const cv::Vec3d expected_tvec(0.01, -0.005, 0.30);
 
-    DetectionConfig detection;
-    detection.polarity = MarkerPolarity::Bright;
-    detection.min_blobs = 4;
-    detection.max_blobs = 24;
-    detection.cluster_radius = 50.0;
-    detection.pattern_tolerance = 0.10;
-
-    PoseConfig pose_config;
-    pose_config.signature_tolerance = detection.pattern_tolerance;
-    pose_config.confirm_frames = 2;
-    pose_config.lost_frames = 2;
-
-    cv::Vec3d expected_rvec;
-    cv::Vec3d expected_tvec;
-    cv::Mat image = makeSyntheticFrame(
-        {TargetFace::A, TargetFace::C},
-        camera_matrix,
-        distortion,
-        expected_rvec,
-        expected_tvec);
-
-    const std::vector<MarkerCluster> clusters =
-        detectMarkerClusters(image, detection);
-    if (clusters.empty()) {
-        std::cerr << "Self-test failed: synthetic marker cluster not detected\n";
-        return 1;
-    }
-
-    PoseEstimator estimator(pose_config);
-    PoseEstimate pose;
-    for (int frame = 0; frame < pose_config.confirm_frames; ++frame) {
-        pose = estimator.update(
-            clusters,
-            camera_matrix,
-            distortion,
-            static_cast<double>(frame));
-    }
-    if (!pose.valid || !pose.locked || pose.inlier_count < 8) {
+    const cv::Mat image = makeSyntheticArucoDetectionImage(false);
+    const ArucoObservation observation =
+        detectArucoMarkers(image);
+    if (!observation.detected_this_frame ||
+        observation.tags.size() != 2 ||
+        observation.inverted) {
         std::cerr
-            << "Self-test failed: initial 6D pose was not recovered"
-            << " clusters=" << clusters.size()
-            << " blobs=" << clusters.front().blobs.size()
-            << " valid=" << pose.valid
-            << " locked=" << pose.locked
-            << " faces=" << faceMaskString(pose.face_mask)
-            << " matched=" << pose.matched_count
-            << " inliers=" << pose.inlier_count
-            << " rmse=" << pose.reproj_rmse_px
-            << '\n';
-        return 1;
-    }
-    if (cv::norm(pose.tvec - expected_tvec) > 0.010) {
-        std::cerr << "Self-test failed: translation error is too large\n";
-        return 1;
-    }
-    const cv::Matx33d expected_rotation =
-        [&]() {
-            cv::Mat expected_rotation_mat;
-            cv::Mat expected_rvec_mat(3, 1, CV_64F);
-            for (int index = 0; index < 3; ++index) {
-                expected_rvec_mat.at<double>(index) = expected_rvec[index];
-            }
-            cv::Rodrigues(expected_rvec_mat, expected_rotation_mat);
-            return cv::Matx33d(
-                expected_rotation_mat.at<double>(0, 0),
-                expected_rotation_mat.at<double>(0, 1),
-                expected_rotation_mat.at<double>(0, 2),
-                expected_rotation_mat.at<double>(1, 0),
-                expected_rotation_mat.at<double>(1, 1),
-                expected_rotation_mat.at<double>(1, 2),
-                expected_rotation_mat.at<double>(2, 0),
-                expected_rotation_mat.at<double>(2, 1),
-                expected_rotation_mat.at<double>(2, 2));
-        }();
-    const cv::Matx33d relative = pose.rotation * expected_rotation.t();
-    const double angle = std::acos(std::clamp(
-        (relative(0, 0) + relative(1, 1) + relative(2, 2) - 1.0) / 2.0,
-        -1.0,
-        1.0)) * 180.0 / CV_PI;
-    if (angle > 2.0) {
-        std::cerr << "Self-test failed: rotation error is too large\n";
+            << "Self-test failed: synthetic ArUco tags were not decoded"
+            << " tags=" << observation.tags.size()
+            << " inverted=" << observation.inverted << '\n';
         return 1;
     }
 
-    PoseEstimator moving_estimator(pose_config);
-    int moving_valid_frames = 0;
-    for (int frame = 0; frame < 10; ++frame) {
-        const cv::Vec3d moving_rvec(
-            0.08 + 0.006 * frame,
-            -0.10 - 0.004 * frame,
-            0.04 + 0.008 * frame);
-        const cv::Vec3d moving_tvec(
-            0.01 + 0.006 * frame,
-            -0.005 - 0.003 * frame,
-            0.42 + 0.002 * frame);
-        const cv::Mat moving_image = renderSyntheticMarkers(
-            {TargetFace::A, TargetFace::C},
+    const ArucoObservation pose_observation =
+        makeProjectedObservation(
             camera_matrix,
             distortion,
-            moving_rvec,
-            moving_tvec);
-        const std::vector<MarkerCluster> moving_clusters =
-            detectMarkerClusters(moving_image, detection);
-        const PoseEstimate moving_pose = moving_estimator.update(
-            moving_clusters,
+            expected_rvec,
+            expected_tvec,
+            {TargetFace::A, TargetFace::C});
+    ArucoPoseEstimator estimator;
+    PoseEstimate pose;
+    for (int frame = 0; frame < 2; ++frame) {
+        pose = estimator.update(
+            pose_observation,
             camera_matrix,
             distortion,
             static_cast<double>(frame) * 16.667);
-        if (moving_pose.valid) {
-            ++moving_valid_frames;
-        }
     }
-    if (moving_valid_frames < 8) {
+    if (!pose.valid || !pose.locked ||
+        pose.matched_count != 8 || pose.inlier_count < 6) {
         std::cerr
-            << "Self-test failed: motion prediction lost tracking"
-            << " valid_frames=" << moving_valid_frames << '\n';
+            << "Self-test failed: two-tag 6D pose was not recovered"
+            << " valid=" << pose.valid
+            << " locked=" << pose.locked
+            << " matched=" << pose.matched_count
+            << " inliers=" << pose.inlier_count
+            << " rmse=" << pose.reproj_rmse_px << '\n';
+        return 1;
+    }
+    if (cv::norm(pose.tvec - expected_tvec) > 0.010) {
+        std::cerr
+            << "Self-test failed: ArUco translation error is too large"
+            << " expected=" << expected_tvec
+            << " actual=" << pose.tvec
+            << " error=" << cv::norm(pose.tvec - expected_tvec)
+            << '\n';
         return 1;
     }
 
-    cv::Vec3d single_expected_rvec;
-    cv::Vec3d single_expected_tvec;
-    cv::Mat single_face_image = makeSyntheticFrame(
-        {TargetFace::A},
-        camera_matrix,
-        distortion,
-        single_expected_rvec,
-        single_expected_tvec);
-    const std::vector<MarkerCluster> single_clusters =
-        detectMarkerClusters(single_face_image, detection);
-    if (single_clusters.empty()) {
-        std::cerr
-            << "Self-test failed: single-face cluster was not detected\n";
+    cv::Mat expected_rotation_mat;
+    cv::Mat expected_rvec_mat(3, 1, CV_64F);
+    for (int index = 0; index < 3; ++index) {
+        expected_rvec_mat.at<double>(index) = expected_rvec[index];
+    }
+    cv::Rodrigues(expected_rvec_mat, expected_rotation_mat);
+    const cv::Matx33d expected_rotation(
+        expected_rotation_mat.at<double>(0, 0),
+        expected_rotation_mat.at<double>(0, 1),
+        expected_rotation_mat.at<double>(0, 2),
+        expected_rotation_mat.at<double>(1, 0),
+        expected_rotation_mat.at<double>(1, 1),
+        expected_rotation_mat.at<double>(1, 2),
+        expected_rotation_mat.at<double>(2, 0),
+        expected_rotation_mat.at<double>(2, 1),
+        expected_rotation_mat.at<double>(2, 2));
+    const cv::Matx33d relative =
+        pose.rotation * expected_rotation.t();
+    const double angle = std::acos(std::clamp(
+        (relative(0, 0) + relative(1, 1) +
+         relative(2, 2) - 1.0) / 2.0,
+        -1.0,
+        1.0)) * 180.0 / CV_PI;
+    if (angle > 2.0) {
+        std::cerr << "Self-test failed: ArUco rotation error is too large\n";
         return 1;
     }
+
+    const ArucoObservation single_observation =
+        makeProjectedObservation(
+            camera_matrix,
+            distortion,
+            expected_rvec,
+            expected_tvec,
+            {TargetFace::A});
     const PoseEstimate single_pose = estimator.update(
-        single_clusters,
+        single_observation,
         camera_matrix,
         distortion,
-        3.0);
-    if (!single_pose.valid || single_pose.face_mask != 1U) {
+        33.334);
+    if (!single_pose.valid ||
+        single_pose.face_mask != 1U ||
+        single_pose.inlier_count < 3) {
         std::cerr
-            << "Self-test failed: locked single-face tracking failed\n";
+            << "Self-test failed: single-tag tracking failed\n";
         return 1;
     }
 
-    PoseEstimator empty_estimator(pose_config);
-    const PoseEstimate empty_pose = empty_estimator.update(
-        {},
-        camera_matrix,
-        distortion,
-        4.0);
-    if (empty_pose.valid) {
-        std::cerr << "Self-test failed: empty frame produced a valid pose\n";
+    ArucoPoseEstimator single_init_estimator;
+    PoseEstimate single_init_pose;
+    for (int frame = 0; frame < 2; ++frame) {
+        single_init_pose = single_init_estimator.update(
+            single_observation,
+            camera_matrix,
+            distortion,
+            50.0 + static_cast<double>(frame) * 16.667);
+    }
+    if (!single_init_pose.valid ||
+        single_init_pose.face_mask != 1U) {
+        std::cerr
+            << "Self-test failed: single-tag initialization failed\n";
         return 1;
     }
 
-    const double quaternion_norm = cv::norm(pose.quaternion);
-    if (std::abs(quaternion_norm - 1.0) > 1e-6 ||
+    const cv::Mat inverted_image =
+        makeSyntheticArucoDetectionImage(true);
+    const ArucoObservation inverted =
+        detectArucoMarkers(inverted_image);
+    if (!inverted.detected_this_frame ||
+        !inverted.inverted ||
+        inverted.tags.size() != 2) {
+        std::cerr
+            << "Self-test failed: inverted ArUco polarity failed\n";
+        return 1;
+    }
+
+    if (std::abs(cv::norm(pose.quaternion) - 1.0) > 1e-6 ||
         pose.quaternion[3] < 0.0) {
-        std::cerr << "Self-test failed: quaternion is not canonical\n";
+        std::cerr
+            << "Self-test failed: quaternion is not canonical\n";
         return 1;
     }
 
     std::cout
-        << "Self-test passed: multi-face initialization, 6D PnP, "
-           "motion prediction, single-face tracking and quaternion checks\n";
+        << "Self-test passed: ArUco decoding, two-tag PnP, "
+           "single-tag initialization/tracking and polarity checks\n";
     return 0;
 }
 
@@ -723,11 +685,7 @@ int runCamera(const AppOptions& options)
         << ", fx=" << ir_intrinsics.fx
         << ", fy=" << ir_intrinsics.fy
         << ", emitter=" << (options.emitter_enabled ? "on" : "off")
-        << ", markers="
-        << (options.detection.polarity == MarkerPolarity::Dark
-                ? "dark"
-                : "bright")
-        << '\n';
+        << ", target=ArUco DICT_4X4_50 7.5mm IDs0/2\n";
 
     if (!options.dump_ir_path.empty()) {
         const rs2::frameset frames = pipeline.wait_for_frames();
@@ -742,8 +700,7 @@ int runCamera(const AppOptions& options)
             CV_8UC1,
             const_cast<void*>(infrared.get_data()),
             infrared.get_stride_in_bytes());
-        const cv::Mat ir_image = wrapped;
-        if (!cv::imwrite(options.dump_ir_path, ir_image)) {
+        if (!cv::imwrite(options.dump_ir_path, wrapped)) {
             throw std::runtime_error(
                 "Failed to save the IR frame to '" +
                 options.dump_ir_path + "'");
@@ -756,19 +713,18 @@ int runCamera(const AppOptions& options)
     }
 
     constexpr const char* window_name =
-        "D435i IR1 Hex Prism 6D Pose";
+        "D435i IR1 ArUco Hex Prism 6D Pose";
     if (!options.no_gui) {
         cv::namedWindow(window_name, cv::WINDOW_NORMAL);
         cv::resizeWindow(window_name, 960, 540);
     }
 
-    PoseEstimator pose_estimator(options.pose);
+    ArucoPoseEstimator pose_estimator;
     double last_print_timestamp_ms =
         -std::numeric_limits<double>::infinity();
     auto fps_window_start = std::chrono::steady_clock::now();
     int frames_since_print = 0;
-    auto last_display = fps_window_start -
-        std::chrono::seconds(1);
+    auto last_display = fps_window_start - std::chrono::seconds(1);
 
     while (true) {
         const auto frame_start = std::chrono::steady_clock::now();
@@ -792,14 +748,13 @@ int runCamera(const AppOptions& options)
             CV_8UC1,
             const_cast<void*>(infrared.get_data()),
             infrared.get_stride_in_bytes());
-        const cv::Mat ir_image = wrapped;
         const auto detect_start = std::chrono::steady_clock::now();
-        const std::vector<MarkerCluster> clusters =
-            detectMarkerClusters(ir_image, options.detection);
+        const ArucoObservation observation =
+            detectArucoMarkers(wrapped);
         const auto pose_start = std::chrono::steady_clock::now();
         const double timestamp_ms = infrared.get_timestamp();
         const PoseEstimate pose = pose_estimator.update(
-            clusters,
+            observation,
             camera_matrix,
             distortion,
             timestamp_ms);
@@ -815,16 +770,24 @@ int runCamera(const AppOptions& options)
                 .count();
         if (!options.no_gui &&
             since_display_ms >= display_interval_ms) {
+            cv::Mat display_base;
+            if (observation.inverted) {
+                cv::bitwise_not(wrapped, display_base);
+            } else {
+                display_base = wrapped;
+            }
             cv::Mat display;
-            cv::cvtColor(ir_image, display, cv::COLOR_GRAY2BGR);
+            cv::cvtColor(
+                display_base,
+                display,
+                cv::COLOR_GRAY2BGR);
             drawResult(
                 display,
-                clusters,
+                observation,
                 pose,
                 camera_matrix,
                 distortion,
-                options.emitter_enabled,
-                options.detection.polarity);
+                options.emitter_enabled);
             cv::imshow(window_name, display);
             last_display = before_display;
 
@@ -834,9 +797,9 @@ int runCamera(const AppOptions& options)
             }
         }
 
-        if (options.detection.print_interval_ms == 0 ||
+        if (options.print_interval_ms == 0 ||
             timestamp_ms - last_print_timestamp_ms >=
-                options.detection.print_interval_ms) {
+                options.print_interval_ms) {
             const auto frame_end = std::chrono::steady_clock::now();
             const auto to_ms = [](const auto& start, const auto& end) {
                 return std::chrono::duration<double, std::milli>(
@@ -852,8 +815,8 @@ int runCamera(const AppOptions& options)
                         .count());
             printPose(
                 timestamp_ms,
+                observation,
                 pose,
-                clusters.size(),
                 to_ms(detect_start, pose_start),
                 to_ms(pose_start, pose_end),
                 to_ms(frame_start, frame_end),

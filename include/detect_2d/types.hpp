@@ -2,15 +2,11 @@
 
 #include <opencv2/core.hpp>
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
 namespace detect_2d {
-
-enum class MarkerPolarity {
-    Dark,
-    Bright
-};
 
 enum class TargetFace : std::uint8_t {
     A = 0,
@@ -18,52 +14,26 @@ enum class TargetFace : std::uint8_t {
     C = 2
 };
 
-struct DetectionConfig {
-    MarkerPolarity polarity = MarkerPolarity::Bright;
-    double local_threshold = 15.0;
-    int min_peak = 100;
-    int rescue_min_peak = 80;
-    int max_dark_peak = 215;
-    int min_area = 25;
-    int max_area = 200;
-    int rescue_max_area = 600;
-    double cluster_radius = 45.0;
-    int min_blobs = 4;
-    int max_blobs = 18;
-    double pattern_tolerance = 0.10;
-    int top_hat_kernel = 15;
-    int print_interval_ms = 200;
-};
-
-struct ImageBlob {
-    cv::Point2f center{0.0F, 0.0F};
-    int area = 0;
-    int peak = 0;
-    double contrast = 0.0;
-    double quality = 0.0;
-};
-
-struct TargetModelPoint {
+struct ArucoTagObservation {
+    int id = -1;
     TargetFace face = TargetFace::A;
-    int point_id = 0;
-    cv::Point3d object_m;
-    cv::Point2f face_xy_mm;
+    std::array<cv::Point2f, 4> corners;
+    bool inlier = false;
 };
 
-struct MarkerCluster {
+struct ArucoObservation {
     bool detected_this_frame = false;
-    cv::Point2f center{0.0F, 0.0F};
-    cv::Rect bbox;
-    std::vector<ImageBlob> blobs;
-    double confidence = 0.0;
+    bool inverted = false;
+    std::vector<int> visible_ids;
+    std::vector<ArucoTagObservation> tags;
 };
 
-struct MarkerMatch {
+struct ArucoCornerMatch {
     TargetFace face = TargetFace::A;
-    int point_id = 0;
+    int tag_id = -1;
+    int corner_index = 0;
     cv::Point3d object_m;
     cv::Point2f image;
-    int blob_index = -1;
     bool inlier = false;
 };
 
@@ -72,6 +42,7 @@ struct PoseEstimate {
     bool locked = false;
     bool detected_this_frame = false;
     std::uint8_t face_mask = 0;
+    int tag_count = 0;
     int matched_count = 0;
     int inlier_count = 0;
     double reproj_rmse_px = 0.0;
@@ -80,7 +51,7 @@ struct PoseEstimate {
     cv::Vec3d tvec{0.0, 0.0, 0.0};
     cv::Matx33d rotation = cv::Matx33d::eye();
     cv::Vec4d quaternion{0.0, 0.0, 0.0, 1.0};
-    std::vector<MarkerMatch> matches;
+    std::vector<ArucoCornerMatch> matches;
 };
 
 } // namespace detect_2d

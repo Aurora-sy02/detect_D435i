@@ -1,27 +1,23 @@
 #pragma once
 
-#include "detect_2d/pose.hpp"
-#include "detect_2d/types.hpp"
-
 #include <string>
 
 namespace detect_2d {
 
 struct AppOptions {
-    DetectionConfig detection;
-    PoseConfig pose;
     bool emitter_enabled = false;
     bool no_gui = false;
-    int ir_width = 848;
-    int ir_height = 480;
-    int ir_fps = 60;
+    int ir_width = 1280;
+    int ir_height = 720;
+    int ir_fps = 30;
     int display_fps = 30;
+    int print_interval_ms = 200;
     bool show_help = false;
     bool run_self_test = false;
     std::string dump_ir_path;
-    int exposure = -1;
-    int gain = -1;
-    int auto_exposure = -1;
+    int exposure = 2000;
+    int gain = 32;
+    int auto_exposure = 0;
 };
 
 void printUsage(const char* program);

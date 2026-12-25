@@ -14,9 +14,8 @@ include_directories(${OpenCV_INCLUDE_DIRS})
 set(DETECT_2D_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 add_library(detect_2d_core STATIC
-    src/detection.cpp
+    src/aruco_pose.cpp
     src/options.cpp
-    src/pose.cpp
 )
 target_include_directories(
     detect_2d_core
